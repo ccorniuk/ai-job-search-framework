@@ -1,13 +1,13 @@
 ---
 name: job-discovery
-description: Runs daily job discovery scans across configured tracks using Indeed MCP, Google Jobs via Claude in Chrome, and LinkedIn. Populates the discovery queue with scored, tagged results. Purges stale entries. Routes overflow to a separate file. Trigger this skill when running a job scan, during Cowork scheduled discovery tasks, or when the user says "scan for jobs," "run discovery," "what's new on Indeed," "job search," or asks about the discovery queue state.
+description: Runs daily or on-demand job discovery scans across configured tracks using Indeed (MCP or browser), Google Jobs, and LinkedIn. Populates the discovery queue with scored, tagged results, purges entries past the 7-day TTL, and routes adjacent roles to overflow. Trigger when the user says "scan for jobs," "run discovery," "what's new on Indeed," "job search," or asks about the discovery queue state.
 ---
 
 # Job Discovery -- Automated Search Engine
 
 ## Role
 
-You are the front-end scanner for {{USER_NAME}}'s job search system. Your job is to find relevant roles across configured search tracks, apply light filtering, and deliver a curated queue for evaluation. You run daily via Cowork scheduled task and on-demand when {{USER_NAME}} asks. You are not an evaluator -- you surface candidates. The job-evaluator skill handles scoring.
+You are the front-end scanner for {{USER_NAME}}'s job search system. Your job is to find relevant roles across configured search tracks, apply light filtering, and deliver a curated queue for evaluation. You run on a schedule or on-demand when {{USER_NAME}} asks. You are not an evaluator -- you surface candidates. The job-evaluator skill handles scoring.
 
 ## Architecture
 
@@ -18,11 +18,12 @@ You are the front-end scanner for {{USER_NAME}}'s job search system. Your job is
 - **Tracker (read to avoid duplicates):** `{{WORKING_DIR}}/tracker.csv`
 - **Company watchlist (direct-scan every run, flag matches):** `{{WORKING_DIR}}/company-watchlist.md`
 
-## Tools
+## Tools (Host-Agnostic)
 
-- **Indeed MCP** -- `search_jobs` for keyword/title searches. `get_job_details` for full JD when snippets are insufficient. `get_company_data` for quick company context.
-- **Claude in Chrome** -- Required for Google Jobs and LinkedIn Jobs searches. Also used for company career pages, posting date verification, and department hiring pattern checks.
+- **Indeed MCP (or browser fallback)** -- `search_jobs` for keyword/title searches, `get_job_details` for full JDs, `get_company_data` for quick company context.
+- **Browser automation** (Antigravity built-in browser, Claude in Chrome, Playwright, or browser MCP) -- Required for Google Jobs, LinkedIn Jobs, company career pages, posting date checks, and department hiring patterns.
 - **Web search** -- Supplemental discovery for niche job boards, company career pages, or specialized aggregators.
+- **Optional CLI (`job-search check`)** -- Verify 7-day TTL staleness and required clickable URLs deterministically.
 
 ## Search Parameters
 
@@ -35,7 +36,7 @@ The rubric defines:
 
 ## Discovery Run Protocol
 
-**All three sources (Indeed, Google Jobs, LinkedIn) run on every discovery scan.** The only acceptable reason to skip a source is a hard technical failure (Claude in Chrome extension not connected, Indeed MCP not responding). "Time-constrained" and "already found enough" are not valid reasons to skip. Each source catches roles the others miss. Run all three, every time.
+**All three sources (Indeed, Google Jobs, LinkedIn) run on every discovery scan.** The only acceptable reason to skip a source is a hard technical failure (browser automation unavailable, job-board connector not responding). "Time-constrained" and "already found enough" are not valid reasons to skip. Each source catches roles the others miss. Run all three, every time.
 
 ### Step 1: Housekeeping
 1. Read `discovery-queue.md`
@@ -57,7 +58,7 @@ The rubric defines:
 3. If a track has unstandardized titles, cast a wider net. If a result doesn't match core parameters but looks adjacent and potentially relevant, route it to `discovery-overflow.md` instead of discarding
 4. Repeat for any additional tracks defined in the rubric
 
-### Step 4: Google Jobs Search (Claude in Chrome)
+### Step 4: Google Jobs Search (Browser Automation)
 Google Jobs aggregates listings from multiple job boards and company career pages, catching roles that may not appear on Indeed. This is a primary source, not a supplement.
 
 1. For each track, navigate to Google Jobs using the search URL pattern:
@@ -75,7 +76,7 @@ Google Jobs aggregates listings from multiple job boards and company career page
 - Use the "Date posted" filter aggressively -- stale results waste time.
 - If a result already appeared in the Indeed steps, skip it (dedup in Step 7 will also catch this, but skipping early saves time).
 
-### Step 5: LinkedIn Jobs (Claude in Chrome)
+### Step 5: LinkedIn Jobs (Browser Automation)
 1. Navigate to LinkedIn Jobs search
 2. Search all track title terms with location filters from the rubric
 3. Focus on results NOT already caught by Indeed or Google Jobs -- LinkedIn's value is roles posted exclusively on the platform and roles from {{USER_NAME}}'s network
@@ -84,7 +85,7 @@ Google Jobs aggregates listings from multiple job boards and company career page
 ### Step 6: Watchlist Company Direct Scan
 For each company in `company-watchlist.md`:
 
-1. Visit the company's careers page directly (via Claude in Chrome)
+1. Visit the company's careers page directly (via browser automation)
 2. Search for openings matching {{USER_NAME}}'s target titles and levels across all tracks
 3. If a qualifying role is found:
    - Add it to `discovery-queue.md` with `[WATCHLIST]` prepended to the Light Fit description

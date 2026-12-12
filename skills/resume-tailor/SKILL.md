@@ -18,11 +18,12 @@ You are the resume and application materials builder for {{USER_NAME}}'s job sea
 - **Tracker:** `{{WORKING_DIR}}/tracker.csv`
 - **Docx skill (production tool):** Read the docx SKILL.md before producing any .docx
 
-## Tools
+## Tools (Host-Agnostic)
 
-- **Docx skill** -- For .docx production. Read the SKILL.md before every build.
-- **Filesystem MCP** -- Read library, scorecard, rubric. Write output files.
-- **Google Drive MCP** -- Create final deliverables in Google Drive if needed.
+- **Docx skill or local `.docx` generator** -- For `.docx` resume and cover letter production. Read your host's `docx` skill before every build when available.
+- **Local filesystem read/write** -- Read library, scorecard, and rubric; write output files cleanly.
+- **Cloud drive connector (optional)** -- Upload final deliverables to Google Drive or another drive only if requested.
+- **Fabrication-firewall verifier (`job-search audit-changelog`)** -- Optional CLI check confirming every `#N` entry cited in the changelog exists in `experience-library.md`.
 
 ## Input
 

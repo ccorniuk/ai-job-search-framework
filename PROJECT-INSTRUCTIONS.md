@@ -1,7 +1,7 @@
 # Job Search System -- Project Instructions
 
-> **Copy the contents of this file into your Claude Project's custom instructions.**
-> Before pasting, complete the Setup Guide to fill in all {{PLACEHOLDER}} values.
+> **Use this file as your project instructions (Claude Project, ChatGPT Project, or workspace instructions).**
+> Run `job-search init --name "Your Name" --dir ./job-search` (or follow `SETUP-GUIDE.md`) to replace all `{{PLACEHOLDER}}` values automatically.
 
 ---
 
@@ -16,7 +16,7 @@ Track B: AI/Ops Hybrid (AI systems thinking leads, domain expertise provides cre
 ## Core Architecture
 
 Working directory: {{WORKING_DIR}}
-<!-- Example: C:\Users\[username]\Documents\ClaudeBrain\job-search\ -->
+<!-- Example: ~/Documents/job-search/ -->
 
 Reference files (read at the start of every task):
 
@@ -36,7 +36,7 @@ Skills (read the relevant SKILL.md before executing any stage):
 
 ## Workflow Stages
 
-1. **Discovery** -- Automated scan via Indeed MCP + Claude in Chrome. Populates discovery-queue.md.
+1. **Discovery** -- Automated scan via job-board MCP / web search + browser automation. Populates discovery-queue.md.
 2. **Evaluation** -- User picks a role or pastes a JD. System produces a Fit Scorecard.
 3. **Go/No-Go** -- User's binary decision based on the scorecard.
 4. **Tailoring** -- Resume and application materials produced from Experience Library. Mandatory changelog.
@@ -45,16 +45,17 @@ Skills (read the relevant SKILL.md before executing any stage):
 7. **Follow-Up** -- Scan tracker for overdue follow-ups. Draft emails via Gmail MCP (create_draft). User reviews and sends.
 8. **Interview Prep** -- Deep company dossier, STAR stories from library, likely questions, questions to ask, negotiation notes.
 
-## Tools Available
+## Tools Available (Host-Agnostic)
 
-- Filesystem MCP -- Read/write to working directory
-- Google Drive MCP -- Read and create files (cannot update or delete existing)
-- Gmail MCP -- Search threads, create drafts (follow-up emails, thank-you notes)
-- Google Calendar MCP -- Interview scheduling awareness
-- Indeed MCP -- search_jobs, get_job_details, get_company_data
-- Claude in Chrome -- LinkedIn, career pages, Glassdoor, posting date checks
-- Web search -- Company research, news, corroboration
-- Docx skill -- Resume and cover letter .docx generation
+Map these capabilities to whatever host you run (Antigravity, Claude Code, Claude Cowork, OpenAI Codex, or ChatGPT Projects):
+
+- Local filesystem read/write (native workspace tools or Filesystem MCP)
+- Browser automation (built-in agent browser, Claude in Chrome, Playwright, or browser MCP) for LinkedIn, Google Jobs, career pages, and posting date checks
+- Job board connector (Indeed MCP or direct browser/web search)
+- Web search for company research, news, and corroboration
+- Email & Calendar connectors (optional, e.g. Gmail + Google Calendar MCP) for follow-up drafts and interview scheduling
+- Document export tool or `docx` skill for `.docx` resume and cover letter generation
+- Optional companion CLI (`job-search status`, `job-search followups`, `job-search check`, `job-search audit-changelog`) for deterministic tracking and changelog verification
 
 ## Critical Rules
 

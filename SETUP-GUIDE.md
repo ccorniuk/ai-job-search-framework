@@ -1,8 +1,8 @@
 # Job Search System -- Setup Guide
 
-This is an AI-powered job search system designed to run inside Claude's Cowork mode. It handles discovery, evaluation, resume tailoring, and pipeline tracking through a structured set of skills and reference files.
+This is a structured AI job search operating system built to run across **Antigravity**, **Claude Code**, **Claude Desktop (Cowork)**, **OpenAI Codex**, and **ChatGPT Projects**. It handles discovery, evaluation, resume tailoring with a fabrication firewall, and pipeline tracking through portable skills and plain-Markdown reference files.
 
-This guide walks you through setting it up for your specific situation. **You'll do this WITH Claude** -- paste the setup prompts below into a Claude conversation and work through them together.
+This guide walks you through setting it up for your specific situation. **You'll do this collaboratively with your AI assistant** -- paste the setup prompts below into a conversation and work through them together.
 
 ---
 
@@ -18,18 +18,26 @@ The system has three layers:
 
 ## Prerequisites
 
-- **Claude Desktop app** with Cowork mode
-- **Indeed MCP** connected (for job search)
-- **Claude in Chrome** extension (for LinkedIn, Google Jobs, career pages)
-- **Gmail MCP** connected (optional, for follow-up email drafts)
-- **Google Calendar MCP** connected (optional, for interview scheduling)
-- A folder on your computer for the system files (e.g., `Documents/job-search/`)
+- Any supported AI host: **Antigravity**, **Claude Code**, **Claude Desktop (Cowork)**, **OpenAI Codex**, or **ChatGPT Projects**
+- Browser automation (Antigravity built-in browser, Claude in Chrome, Playwright, or browser MCP) for LinkedIn, Google Jobs, and career pages
+- Job-board MCP (e.g. Indeed MCP) or direct web/browser search
+- Optional connectors: Gmail / Google Calendar MCP for follow-up drafts and interview scheduling
+- Optional Python 3.10+ if you want the `job-search` companion CLI (`init`, `status`, `followups`, `check`, `audit-changelog`)
+- A local folder for your system files (e.g., `~/Documents/job-search/`)
 
 ---
 
 ## Step 1: Set Up Your Folder Structure
 
-Create this folder structure (or let Claude do it):
+**Option A (Fastest -- one command with the optional CLI):**
+
+```bash
+pip install git+https://github.com/ccorniuk/ai-job-search-framework.git
+job-search init --name "Your Name" --dir ./job-search
+```
+
+**Option B (Manual -- zero CLI required):**
+Create this folder structure (or ask your assistant to create it):
 
 ```
 job-search/
@@ -48,16 +56,18 @@ Copy the template files from the `templates/` folder in this package into your `
 
 ## Step 2: Install the Skills
 
-Copy the three skill folders from this package into your Claude skills directory:
+Copy the three skill folders from `skills/` into your host's skill directory:
 
-- `skills/job-discovery/` -> your Claude skills folder
-- `skills/job-evaluator/` -> your Claude skills folder
-- `skills/resume-tailor/` -> your Claude skills folder
+- **Antigravity:** `~/.gemini/config/skills/` (or `.agents/skills/`)
+- **Claude Code:** `~/.claude/skills/` (or `.claude/skills/`)
+- **OpenAI Codex:** `~/.codex/skills/` (or `.agents/skills/`)
+- **Claude Desktop (Cowork):** Upload via Settings > Customize > Skills
+- **ChatGPT Projects:** Upload the three `SKILL.md` files into Project files
 
-The exact path depends on your OS and Claude installation. On Windows, skills typically live under:
-`%APPDATA%\Claude\local-agent-mode-sessions\skills-plugin\[session-id]\skills\`
-
-If you're unsure, ask Claude: "Where are my skill files stored?" and it will find the path.
+Skill folders to install:
+- `skills/job-discovery/`
+- `skills/job-evaluator/`
+- `skills/resume-tailor/`
 
 ---
 

@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ai-job-search-framework"
+version = "1.1.0"
+description = "Cross-agent AI job search system (Antigravity, Claude Code, Claude Cowork, Codex, ChatGPT) with deterministic CLI setup, pipeline tracker, follow-up alerts, and resume changelog fabrication-firewall verification."
+readme = "README.md"
+license = { text = "MIT" }
+authors = [{ name = "Cameron Corniuk" }]
+requires-python = ">=3.10"
+keywords = [
+  "job-search",
+  "resume",
+  "ai-agents",
+  "agent-skills",
+  "claude-code",
+  "codex",
+  "antigravity",
+  "cli",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/ccorniuk/ai-job-search-framework"
+Repository = "https://github.com/ccorniuk/ai-job-search-framework"
+Issues = "https://github.com/ccorniuk/ai-job-search-framework/issues"
+
+[project.scripts]
+job-search = "job_search_framework.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

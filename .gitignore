@@ -16,3 +16,13 @@ desktop.ini
 applications/
 *.csv
 !templates/tracker.csv
+
+# Python package artifacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+.pytest_cache/

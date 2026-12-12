@@ -1,28 +1,28 @@
 # AI Job Search Framework
 
-A structured, AI-powered job search system built for [Claude's Cowork mode](https://claude.ai). It handles the full pipeline: automated discovery across multiple job boards, structured evaluation with fit scorecards, tailored resume generation with fabrication safeguards, and pipeline tracking.
+A structured, cross-agent job search operating system built to work across **Antigravity**, **Claude Code**, **Claude Desktop (Cowork)**, **OpenAI Codex**, and **ChatGPT Projects**. It coordinates multi-source discovery, fit scorecards, tailored resume generation with fabrication safeguards, and pipeline tracking.
 
-This isn't a chatbot wrapper or a prompt template. It's an operable system with three purpose-built skills, a scoring rubric, an experience library that serves as a single source of truth, and a changelog-based audit trail that prevents AI hallucination from ending up on your resume.
+Three purpose-built agent skills, a scoring rubric, a single-source Experience Library, a mandatory changelog audit trail, and an optional zero-dependency Python companion CLI work together so invented claims never end up on your resume.
 
 ## What It Does
 
-**Discovery** -- Scans Indeed (via MCP), Google Jobs, and LinkedIn simultaneously. Deduplicates across sources. Applies light filtering against your scoring rubric. Populates a discovery queue with a 7-day TTL. Supports company watchlists for targeted career page scanning.
+**Discovery** -- Scans Indeed, Google Jobs, and LinkedIn on every run, deduplicates across sources, applies light filtering against your scoring rubric, and populates a discovery queue with a 7-day TTL. Supports company watchlists for direct career-page scans.
 
-**Evaluation** -- Takes a job posting (from the queue, a URL, or pasted text) and produces a Fit Scorecard: skills match percentage with library references, gap surfacing, red flag assessment, company research, track assignment, and a positioning recommendation. Gaps become a conversation, not a guess.
+**Evaluation** -- Takes a job posting (queue entry, URL, or pasted text) and builds a Fit Scorecard: skills match percentage tied to library entry numbers, gap surfacing, red-flag assessment, company research, track assignment, and positioning angle. Gaps become a conversation rather than a guess.
 
-**Resume Tailoring** -- Selects and reorders achievements from your experience library based on the scorecard's track assignment. Mirrors JD language where truthful. Produces a .docx with a mandatory changelog documenting every selection, exclusion, and language adjustment. The changelog is the fabrication firewall -- nothing goes on a resume that can't be traced back to the library.
+**Resume Tailoring** -- Selects and reorders achievements strictly from your Experience Library based on the scorecard's track assignment, mirrors JD terminology only where truthful, and outputs a `.docx` paired with a mandatory changelog documenting every selection, exclusion, and phrasing adjustment. That changelog is your fabrication firewall.
 
-**Pipeline Tracking** -- CSV-based tracker updated at every stage transition. Supports follow-up timing, interview scheduling awareness, and status reporting.
+**Pipeline Tracking & Deterministic Checks** -- CSV pipeline tracker updated at every stage transition, backed by a zero-dependency `job-search` CLI for one-command workspace setup, overdue follow-up alerts, 7-day queue checks, and automated changelog entry verification.
 
 ## Architecture
 
-The system uses parallel search tracks (e.g., "Marketing Ops" and "AI Operations") that you define in a scoring rubric. Each track has its own target titles, keywords, and positioning strategy. The resume tailor uses track assignments to determine which experience leads and which supports.
+The system supports parallel search tracks (e.g., "Marketing Ops" and "AI Operations") defined in `scoring-rubric.md`. Each track carries its own target titles, keywords, and positioning strategy, which `resume-tailor` uses to decide which experience leads.
 
-```
+```text
 scoring-rubric.md          -- Search parameters, comp floor, red flags, deal-breakers
 experience-library.md      -- Single source of truth for all resume content
 discovery-queue.md         -- Active results (7-day TTL)
-discovery-overflow.md      -- Adjacent roles that don't match core parameters
+discovery-overflow.md      -- Adjacent roles outside core parameters
 company-watchlist.md       -- Companies to scan directly every run
 tracker.csv                -- Pipeline state
 applications/
@@ -33,89 +33,103 @@ applications/
     supplemental-questions.md
 ```
 
-Three skills drive the workflow:
+Three portable skills drive the workflow:
 
-- **job-discovery** -- Automated multi-source scanning with deduplication and overflow routing
-- **job-evaluator** -- Fit scorecard generation with gap surfacing and company research
-- **resume-tailor** -- Achievement selection, JD language mirroring, changelog-audited .docx production
+- `skills/job-discovery/SKILL.md` -- Automated multi-source scanning with deduplication and overflow routing
+- `skills/job-evaluator/SKILL.md` -- Fit scorecard generation with gap surfacing and company research
+- `skills/resume-tailor/SKILL.md` -- Achievement selection, truthful JD language mirroring, and changelog-audited `.docx` production
 
 ## Key Design Decisions
 
-**No fabrication, ever.** The experience library is the only source for resume content. If a skill isn't documented there, it doesn't appear on a resume. The mandatory changelog creates a paper trail for every selection and language adjustment.
+**No fabrication, ever.** Every bullet on a tailored resume traces back to a numbered entry in `experience-library.md`. If an achievement is absent from the library, it stays off the resume, and the mandatory changelog gives you a full paper trail for every adjustment.
 
-**Education is immutable.** The system will never alter education credentials. No added years, no substituted institutions. Copied exactly from the library every time.
+**Education is immutable.** Credentials are copied verbatim from the Experience Library every time: no added years, no substituted institutions.
 
-**Gap surfacing is a conversation.** When a JD requires something not in the library, the evaluator flags it and asks: "Real gap, or missing from the library?" If you have the experience, you add it to the library. If you don't, it stays flagged.
+**Gap surfacing is a conversation.** When a JD asks for something outside the library, the evaluator stops and asks: "Real gap, or missing from the library?" If you have the experience, you add it to the library; otherwise it remains flagged.
 
-**The rubric is the source of truth for parameters.** Search titles, comp floors, red flag keywords, and location preferences live in the scoring rubric, not hardcoded in skills. Change the rubric, change the behavior.
+**The rubric controls search behavior.** Target titles, comp floors, red-flag keywords, and location rules live in `scoring-rubric.md` rather than inside skill instructions.
 
-**All three sources run every scan.** Indeed, Google Jobs, and LinkedIn each catch roles the others miss. The system doesn't skip sources because it "found enough."
+**All three sources run every scan.** Indeed, Google Jobs, and LinkedIn each surface roles the others miss, so discovery runs all three unless a source hits a technical failure.
 
-## Prerequisites
+## Cross-Platform Setup
 
-- **Claude Desktop** with Cowork mode
-- **Indeed MCP** (for job search via API)
-- **Claude in Chrome** extension (for LinkedIn, Google Jobs, career page scanning)
-- **Gmail MCP** (optional, for follow-up email drafts)
-- **Google Calendar MCP** (optional, for interview scheduling)
-- **Docx skill** (for .docx resume/cover letter production)
+This repository uses a three-layer cross-agent layout (validated in CI with [`skill-lint`](https://github.com/ccorniuk/skill-lint)):
 
-## Setup
+| Host | Where to Install `skills/*` | Project Instructions |
+| :--- | :--- | :--- |
+| **Antigravity** | `~/.gemini/config/skills/` (or `.agents/skills/`) | Workspace root / `AGENTS.md` |
+| **Claude Code** | `~/.claude/skills/` (or `.claude/skills/`) | `CLAUDE.md` |
+| **Claude Desktop (Cowork)** | Claude Settings > Customize > Skills | Paste `PROJECT-INSTRUCTIONS.md` into Project instructions |
+| **OpenAI Codex** | `~/.codex/skills/` (or `.agents/skills/`) | `AGENTS.md` |
+| **ChatGPT Projects** | Upload `skills/*/SKILL.md` + templates to Project files | Paste `PROJECT-INSTRUCTIONS.md` into Project instructions |
 
-The setup guide walks you through everything step by step, including prompts you paste into Claude to build your experience library and configure your rubric collaboratively.
+### Fast Setup (Optional Zero-Dependency CLI)
 
-1. Copy the repo contents to a working folder on your machine
-2. Copy template files from `templates/` into your working folder root
-3. Install the three skill folders into your Claude skills directory
-4. Work through `SETUP-GUIDE.md` with Claude to populate your experience library and scoring rubric
-5. Paste the configured `PROJECT-INSTRUCTIONS.md` into your Claude Project's custom instructions
-6. Run your first discovery scan: tell Claude "run discovery"
+Requires Python 3.10+ (zero third-party packages):
 
-See [`SETUP-GUIDE.md`](SETUP-GUIDE.md) for the full walkthrough.
+```bash
+pip install git+https://github.com/ccorniuk/ai-job-search-framework.git
+
+# 1. Scaffold templates + configured PROJECT-INSTRUCTIONS.md in one command
+job-search init --name "Your Name" --dir ./my-job-search
+
+# 2. Check pipeline counts, stale 7-day queue items, and overdue follow-ups
+job-search status --dir ./my-job-search
+job-search followups --dir ./my-job-search
+job-search check --dir ./my-job-search
+
+# 3. Fabrication-firewall check: verify every #N entry in a changelog exists in your library
+job-search audit-changelog \
+  --library ./my-job-search/experience-library.md \
+  --changelog ./my-job-search/applications/acme/changelog.md
+```
+
+> **Prefer zero CLI?** You can still copy `templates/` manually and follow the step-by-step prompts inside [`SETUP-GUIDE.md`](SETUP-GUIDE.md).
 
 ## Usage
 
-Once configured, the system responds to natural language:
+Once configured, drive the workflow in natural language:
 
 | Command | What Happens |
-|---------|-------------|
+| :--- | :--- |
 | "Run discovery" / "Scan for jobs" | Executes full discovery protocol across all sources |
 | "What's in the queue?" | Summarizes active discovery results |
 | "Evaluate this" / [paste JD] | Produces a Fit Scorecard |
-| "Go" / "Build the resume" | Generates tailored resume from experience library |
+| "Go" / "Build the resume" | Generates tailored resume from Experience Library + changelog |
 | "Cover letter" | Produces a cover letter for the current application |
 | "Tracker status" | Summarizes pipeline state |
-| "Any follow-ups due?" | Scans for overdue follow-up dates |
-| "Prep me for [company]" | Interview preparation workflow |
+| "Any follow-ups due?" | Scans for overdue `next_follow_up_date` rows |
+| "Prep me for [company]" | Runs interview preparation workflow |
 
 ## Customization
 
-The framework is designed to be personalized:
+Personalize four core files as your search evolves:
 
-- **Tracks** -- Define as many search tracks as your career spans. Most people need one or two.
-- **Scoring rubric** -- Your comp expectations, location preferences, red flags, and deal-breakers. Update as you learn the market.
-- **Experience library** -- Grows over time as gap surfacing reveals undocumented experience.
-- **Company watchlist** -- Add companies from networking, news, or research for direct career page scanning.
+- Define as many parallel **tracks** in `scoring-rubric.md` as your career spans (most people run one or two).
+- Update **comp floors, red flags, and deal-breakers** in `scoring-rubric.md` as market feedback comes in.
+- Expand `experience-library.md` whenever gap surfacing uncovers undocumented achievements.
+- Maintain `company-watchlist.md` with target organizations from your network for direct career-page scans.
 
 ## File Reference
 
 | File | Purpose |
-|------|---------|
-| `SETUP-GUIDE.md` | Step-by-step onboarding guide with Claude prompts |
-| `PROJECT-INSTRUCTIONS.md` | Master prompt for Claude Project custom instructions |
-| `skills/job-discovery/SKILL.md` | Discovery scan protocol |
-| `skills/job-evaluator/SKILL.md` | Fit scorecard protocol |
-| `skills/resume-tailor/SKILL.md` | Resume/cover letter/supplemental protocol |
-| `templates/experience-library.md` | Template for documenting your work history |
+| :--- | :--- |
+| `SETUP-GUIDE.md` | Step-by-step onboarding guide with interactive setup prompts |
+| `PROJECT-INSTRUCTIONS.md` | Master instructions for Claude/ChatGPT Projects or workspace setup |
+| `src/job_search_framework/` | Optional zero-dependency companion CLI (`job-search`) |
+| `skills/job-discovery/SKILL.md` | Multi-source discovery scan protocol |
+| `skills/job-evaluator/SKILL.md` | Fit scorecard & gap surfacing protocol |
+| `skills/resume-tailor/SKILL.md` | Resume, changelog, cover letter, and supplemental protocol |
+| `templates/experience-library.md` | Template for documenting verified work history |
 | `templates/scoring-rubric.md` | Template for search parameters and preferences |
 | `templates/tracker.csv` | Pipeline tracker with column headers |
 | `templates/discovery-queue.md` | Discovery results queue |
-| `templates/discovery-overflow.md` | Overflow results for edge-case roles |
-| `templates/company-watchlist.md` | Companies to track for future openings |
+| `templates/discovery-overflow.md` | Overflow results for adjacent roles |
+| `templates/company-watchlist.md` | Target companies to check every run |
 
 ## Contributing
 
-Issues and PRs welcome. If you've extended the framework with additional skills (interview prep, networking tracker, salary negotiation), I'd be interested to see them.
+Issues and PRs welcome. Extensions for interview prep, networking trackers, or salary negotiation fit naturally as additional skills under `skills/`.
 
 ## License
 
