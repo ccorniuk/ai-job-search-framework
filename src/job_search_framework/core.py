@@ -8,6 +8,7 @@ import re
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime
+from decimal import Decimal
 from importlib import resources
 from pathlib import Path
 
@@ -110,19 +111,90 @@ _NON_CITATION_REF_RE = re.compile(
 _ENTRY_KEYWORD_REF_RE = re.compile(r"\b(?:Entries|Entry)\s*#\d+\b", re.IGNORECASE)
 _LEADING_MARKER_RE = re.compile(r"^\s*(?:#{1,6}\s+|(?:[-*+]|\d+[.)])\s+)")
 
+_SCALE_MULTIPLIERS: dict[str, Decimal] = {
+    "k": Decimal(1_000),
+    "thousand": Decimal(1_000),
+    "m": Decimal(1_000_000),
+    "million": Decimal(1_000_000),
+    "b": Decimal(1_000_000_000),
+    "billion": Decimal(1_000_000_000),
+    "t": Decimal(1_000_000_000_000),
+    "trillion": Decimal(1_000_000_000_000),
+}
+
 _METRIC_RE = re.compile(
-    r"(?P<curr>(?<![A-Za-z0-9_])\$[\d,]+(?:\.\d+)?(?:\s*(?:thousand|million|billion|[kKmMbBtT]))?(?![A-Za-z0-9_.]|\.\d))"
-    r"|(?P<pct>(?<![A-Za-z0-9_\$])\d+(?:,\d{3})*(?:\.\d+)?\s*%)"
-    r"|(?P<mult>(?<![A-Za-z0-9_\$])\d+(?:\.\d+)?\s*[xX](?![A-Za-z0-9_]))"
-    r"|(?P<mag>(?<![A-Za-z0-9_\$])\d+(?:,\d{3})*(?:\.\d+)?\s*(?:thousand|million|billion|[kKmMbB])\+?(?![A-Za-z0-9_.]|\.\d))"
-    r"|(?P<num>(?<![A-Za-z0-9_\$.])\d+(?:,\d{3})*(?:\.\d+)?\+?(?![A-Za-z0-9_]|\.\d))",
+    r"(?P<curr>(?<![A-Za-z0-9_])(?:\$|usd\s+)(?P<curr_num>\d+(?:,\d{3})*(?:\.\d+)?)"
+    r"(?:\s*(?P<curr_scale>thousand|million|billion|trillion|[kKmMbBtT])(?![A-Za-z0-9_]))?"
+    r"(?P<curr_plus>\+)?(?:(?:\s+|-)?(?:dollars?|bucks?|usd)\b)?)"
+    r"|(?P<curr_post>(?<![A-Za-z0-9_\$.])(?P<currp_num>\d+(?:,\d{3})*(?:\.\d+)?)"
+    r"(?:\s*(?P<currp_scale>thousand|million|billion|trillion|[kKmMbBtT])(?![A-Za-z0-9_]))?"
+    r"(?P<currp_plus>\+)?(?:\s+|-)?(?:dollars?|bucks?|usd)\b)"
+    r"|(?P<pct>(?<![A-Za-z0-9_\$])(?P<pct_num>\d+(?:,\d{3})*(?:\.\d+)?)"
+    r"(?:\s*(?:%|percent\b|pct\b))(?P<pct_plus>\+)?)"
+    r"|(?P<mult>(?<![A-Za-z0-9_\$])(?P<mult_num>\d+(?:,\d{3})*(?:\.\d+)?)"
+    r"(?:\s*(?:[xX](?![A-Za-z0-9_])|times\b)|(?:\s+|-)?fold\b))"
+    r"|(?P<mag>(?<![A-Za-z0-9_\$.])(?P<mag_num>\d+(?:,\d{3})*(?:\.\d+)?)"
+    r"(?:\s*(?P<mag_scale>thousand|million|billion|trillion|[kKmMbBtT])(?![A-Za-z0-9_]))"
+    r"(?P<mag_plus>\+)?)"
+    r"|(?P<num>(?<![A-Za-z0-9_\$.])(?P<num_val>\d+(?:,\d{3})*(?:\.\d+)?)"
+    r"(?P<num_plus>\+)?(?![A-Za-z0-9_]|\.\d))",
     re.IGNORECASE,
 )
-_MAGNITUDE_WORD_MAP: tuple[tuple[str, str], ...] = (
-    ("thousand", "k"),
-    ("million", "m"),
-    ("billion", "b"),
-)
+
+_WORD_TOKEN_RE = re.compile(r"[A-Za-z]+")
+_WORD_GAP_RE = re.compile(r"^(?:\s+|-)$")
+
+_WORD_DIGITS: dict[str, int] = {
+    "zero": 0,
+    "one": 1,
+    "two": 2,
+    "three": 3,
+    "four": 4,
+    "five": 5,
+    "six": 6,
+    "seven": 7,
+    "eight": 8,
+    "nine": 9,
+}
+_WORD_ONES: dict[str, int] = {
+    **_WORD_DIGITS,
+    "ten": 10,
+    "eleven": 11,
+    "twelve": 12,
+    "thirteen": 13,
+    "fourteen": 14,
+    "fifteen": 15,
+    "sixteen": 16,
+    "seventeen": 17,
+    "eighteen": 18,
+    "nineteen": 19,
+}
+_WORD_TENS: dict[str, int] = {
+    "twenty": 20,
+    "thirty": 30,
+    "forty": 40,
+    "fifty": 50,
+    "sixty": 60,
+    "seventy": 70,
+    "eighty": 80,
+    "ninety": 90,
+}
+_WORD_SCALES: dict[str, Decimal] = {
+    "hundred": Decimal(100),
+    "thousand": Decimal(1_000),
+    "million": Decimal(1_000_000),
+    "billion": Decimal(1_000_000_000),
+    "trillion": Decimal(1_000_000_000_000),
+}
+_LARGE_SCALES: frozenset[str] = frozenset({"thousand", "million", "billion", "trillion"})
+_CURRENCY_WORDS: frozenset[str] = frozenset({"dollar", "dollars", "buck", "bucks", "usd"})
+_PERCENT_WORDS: frozenset[str] = frozenset({"percent", "pct"})
+_MULTIPLIER_WORDS: frozenset[str] = frozenset({"times", "fold"})
+_FOLD_BASES: dict[str, Decimal] = {
+    **{k: Decimal(v) for k, v in _WORD_ONES.items()},
+    **{k: Decimal(v) for k, v in _WORD_TENS.items()},
+    **_WORD_SCALES,
+}
 
 
 @dataclass
@@ -639,31 +711,313 @@ def _extract_line_citations(cleaned_line: str) -> tuple[list[int], str]:
     return cited, line_without_refs
 
 
+def _format_decimal(value: Decimal) -> str:
+    text = format(value, "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text if text and text != "-0" else "0"
+
+
+def _format_metric_key(kind: str, value: Decimal, *, has_plus: bool = False) -> str:
+    suffix = "+" if has_plus else ""
+    return f"{kind}:{_format_decimal(value)}{suffix}"
+
+
+def _scale_decimal(num_str: str, scale_str: str | None) -> Decimal:
+    value = Decimal(num_str.replace(",", ""))
+    if scale_str:
+        value *= _SCALE_MULTIPLIERS[scale_str.lower()]
+    return value
+
+
+def _canonicalize_regex_match(m: re.Match[str]) -> str | None:
+    """Return canonical `kind:value[+]` key for a `_METRIC_RE` match, or None to skip (e.g. years)."""
+    if m.group("curr") is not None:
+        val = _scale_decimal(m.group("curr_num"), m.group("curr_scale"))
+        return _format_metric_key("currency", val, has_plus=bool(m.group("curr_plus")))
+    if m.group("curr_post") is not None:
+        val = _scale_decimal(m.group("currp_num"), m.group("currp_scale"))
+        return _format_metric_key("currency", val, has_plus=bool(m.group("currp_plus")))
+    if m.group("pct") is not None:
+        val = _scale_decimal(m.group("pct_num"), None)
+        return _format_metric_key("percent", val, has_plus=bool(m.group("pct_plus")))
+    if m.group("mult") is not None:
+        val = _scale_decimal(m.group("mult_num"), None)
+        return _format_metric_key("multiplier", val)
+    if m.group("mag") is not None:
+        val = _scale_decimal(m.group("mag_num"), m.group("mag_scale"))
+        return _format_metric_key("number", val, has_plus=bool(m.group("mag_plus")))
+
+    num_str = m.group("num_val")
+    has_plus = bool(m.group("num_plus"))
+    if not has_plus and re.fullmatch(r"\d{4}", num_str):
+        year_val = int(num_str)
+        if 1900 <= year_val <= 2099:
+            return None
+    val = _scale_decimal(num_str, None)
+    return _format_metric_key("number", val, has_plus=has_plus)
+
+
 def _normalize_metric(raw: str) -> str:
-    norm = raw.lower().replace(",", "")
-    norm = re.sub(r"\s+", "", norm)
-    for word, suffix in _MAGNITUDE_WORD_MAP:
-        norm = re.sub(rf"{word}(\+?)$", rf"{suffix}\1", norm)
-    return norm
+    stripped = raw.strip()
+    m = _METRIC_RE.fullmatch(stripped)
+    if m is not None:
+        key = _canonicalize_regex_match(m)
+        if key is not None:
+            return key
+    word_metrics = _extract_word_metrics_with_spans(stripped)
+    if len(word_metrics) == 1:
+        return word_metrics[0][2]
+    return stripped.lower().replace(",", "").replace(" ", "")
+
+
+def _is_valid_word_gap(text: str, left_end: int, right_start: int) -> bool:
+    gap = text[left_end:right_start]
+    return "\n\n" not in gap and bool(_WORD_GAP_RE.fullmatch(gap))
+
+
+def _is_number_starter(tok: str) -> bool:
+    return tok in _WORD_ONES or tok in _WORD_TENS or tok in _WORD_SCALES
+
+
+def _extract_word_metrics_with_spans(text: str) -> list[tuple[int, str, str]]:
+    """Extract `(start_idx, display, canonical_key)` for English written-out numbers/metrics."""
+    tokens = [(m.group(0).lower(), m.start(), m.end()) for m in _WORD_TOKEN_RE.finditer(text)]
+    if not tokens:
+        return []
+
+    def _gap_ok(left_i: int, right_i: int) -> bool:
+        return _is_valid_word_gap(text, tokens[left_i][2], tokens[right_i][1])
+
+    def _attach_unit_and_emit(start_char: int, end_i: int, value: Decimal, *, has_mag: bool) -> tuple[int, tuple[int, str, str] | None]:
+        kind = "number"
+        has_unit = False
+        has_plus = False
+        num_end_char = tokens[end_i][2]
+        if num_end_char < len(text) and text[num_end_char] == "+":
+            has_plus = True
+            num_end_char += 1
+
+        if end_i + 1 < len(tokens) and _is_valid_word_gap(text, num_end_char, tokens[end_i + 1][1]):
+            nxt = tokens[end_i + 1][0]
+            if nxt in _CURRENCY_WORDS:
+                kind = "currency"
+                end_i += 1
+                has_unit = True
+            elif nxt in _PERCENT_WORDS:
+                kind = "percent"
+                end_i += 1
+                has_unit = True
+            elif nxt in _MULTIPLIER_WORDS:
+                kind = "multiplier"
+                end_i += 1
+                has_unit = True
+
+        end_char = tokens[end_i][2] if has_unit else num_end_char
+        if has_unit and not has_plus and end_char < len(text) and text[end_char] == "+":
+            has_plus = True
+            end_char += 1
+
+        if not (has_unit or has_mag or has_plus or value >= Decimal(2)):
+            return end_i + 1, None
+
+        display = text[start_char:end_char]
+        return end_i + 1, (start_char, display, _format_metric_key(kind, value, has_plus=has_plus))
+
+    results: list[tuple[int, str, str]] = []
+    i = 0
+    n = len(tokens)
+
+    while i < n:
+        word, start_char, end_char = tokens[i]
+
+        # Single-token compound *fold words (e.g., threefold, tenfold, hundredfold)
+        if word.endswith("fold") and len(word) > 4:
+            base = word[:-4]
+            if base in _FOLD_BASES:
+                val = _FOLD_BASES[base]
+                has_plus = end_char < len(text) and text[end_char] == "+"
+                disp_end = end_char + 1 if has_plus else end_char
+                results.append((start_char, text[start_char:disp_end], _format_metric_key("multiplier", val, has_plus=has_plus)))
+                i += 1
+                continue
+
+        # Idiomatic fractional/article quantities: "half a million", "a quarter million", "a million", etc.
+        if word == "half":
+            j = i
+            if j + 1 < n and _gap_ok(j, j + 1) and tokens[j + 1][0] == "a":
+                j += 1
+            if j + 1 < n and _gap_ok(j, j + 1) and tokens[j + 1][0] in _LARGE_SCALES:
+                val = Decimal("0.5") * _WORD_SCALES[tokens[j + 1][0]]
+                next_i, item = _attach_unit_and_emit(start_char, j + 1, val, has_mag=True)
+                if item is not None:
+                    results.append(item)
+                i = next_i
+                continue
+
+        if word == "quarter" or (
+            word == "a" and i + 1 < n and _gap_ok(i, i + 1) and tokens[i + 1][0] == "quarter"
+        ):
+            j = i + 1 if word == "a" else i
+            if (
+                j + 2 < n
+                and _gap_ok(j, j + 1)
+                and tokens[j + 1][0] == "of"
+                and _gap_ok(j + 1, j + 2)
+                and tokens[j + 2][0] == "a"
+            ):
+                j += 2
+            if j + 1 < n and _gap_ok(j, j + 1) and tokens[j + 1][0] in _LARGE_SCALES:
+                val = Decimal("0.25") * _WORD_SCALES[tokens[j + 1][0]]
+                next_i, item = _attach_unit_and_emit(start_char, j + 1, val, has_mag=True)
+                if item is not None:
+                    results.append(item)
+                i = next_i
+                continue
+
+        if word == "a" and i + 1 < n and _gap_ok(i, i + 1) and tokens[i + 1][0] in _WORD_SCALES:
+            val = _WORD_SCALES[tokens[i + 1][0]]
+            next_i, item = _attach_unit_and_emit(start_char, i + 1, val, has_mag=True)
+            if item is not None:
+                results.append(item)
+            i = next_i
+            continue
+
+        if not _is_number_starter(word):
+            i += 1
+            continue
+
+        # General compound English number parser
+        total = Decimal(0)
+        current = Decimal(0)
+        saw_mag = False
+        last_kind = ""
+        last_large_scale: Decimal | None = None
+        end_i = i
+
+        j = i
+        while j < n:
+            if j > i and not _gap_ok(j - 1, j):
+                break
+            tok = tokens[j][0]
+
+            if tok == "and":
+                if (
+                    saw_mag
+                    and j + 1 < n
+                    and _gap_ok(j, j + 1)
+                    and (tokens[j + 1][0] in _WORD_ONES or tokens[j + 1][0] in _WORD_TENS)
+                ):
+                    j += 1
+                    continue
+                break
+
+            if tok in _WORD_ONES:
+                val_one = _WORD_ONES[tok]
+                if last_kind == "one":
+                    break
+                if last_kind == "ten" and not (1 <= val_one <= 9):
+                    break
+                current += Decimal(val_one)
+                last_kind = "one"
+                end_i = j
+                j += 1
+                continue
+
+            if tok in _WORD_TENS:
+                if last_kind in ("one", "ten"):
+                    break
+                current += Decimal(_WORD_TENS[tok])
+                last_kind = "ten"
+                end_i = j
+                j += 1
+                continue
+
+            if tok == "hundred":
+                if last_kind == "hundred":
+                    break
+                current = (current if current != 0 else Decimal(1)) * Decimal(100)
+                saw_mag = True
+                last_kind = "hundred"
+                end_i = j
+                j += 1
+                continue
+
+            if tok in _LARGE_SCALES:
+                scale_val = _WORD_SCALES[tok]
+                if last_large_scale is not None and scale_val >= last_large_scale:
+                    break
+                current = (current if current != 0 else Decimal(1)) * scale_val
+                total += current
+                current = Decimal(0)
+                saw_mag = True
+                last_kind = "large"
+                last_large_scale = scale_val
+                end_i = j
+                j += 1
+                continue
+
+            break
+
+        value = total + current
+
+        # Handle decimal word phrases like "one point five million dollars"
+        if (
+            j + 1 < n
+            and _gap_ok(end_i, j)
+            and tokens[j][0] == "point"
+            and _gap_ok(j, j + 1)
+            and tokens[j + 1][0] in _WORD_DIGITS
+        ):
+            k = j + 1
+            frac_digits: list[str] = []
+            while k < n and _gap_ok(k - 1, k) and tokens[k][0] in _WORD_DIGITS:
+                frac_digits.append(str(_WORD_DIGITS[tokens[k][0]]))
+                end_i = k
+                k += 1
+            value = Decimal(f"{_format_decimal(value)}.{''.join(frac_digits)}")
+            if k < n and _gap_ok(end_i, k) and tokens[k][0] in _WORD_SCALES:
+                value *= _WORD_SCALES[tokens[k][0]]
+                saw_mag = True
+                end_i = k
+
+        next_i, item = _attach_unit_and_emit(start_char, end_i, value, has_mag=saw_mag)
+        if item is not None:
+            results.append(item)
+        i = next_i
+
+    return results
+
+
+def _extract_word_metrics(text: str) -> list[tuple[str, str]]:
+    """Extract `(display, canonical_key)` pairs for English written-out numbers/metrics."""
+    return [(display, key) for _, display, key in _extract_word_metrics_with_spans(text)]
 
 
 def _extract_metrics(text: str, *, strip_leading_marker: bool = False) -> list[tuple[str, str]]:
-    """Extract (display, normalized) numeric metrics from text."""
+    """Extract (display, canonical_key) numeric and written-out metrics from text."""
     working = text
     if strip_leading_marker:
         working = _LEADING_MARKER_RE.sub(lambda m: " " * len(m.group(0)), working)
     working = _ISO_DATE_INLINE_RE.sub(lambda m: " " * len(m.group(0)), working)
     working = _NON_CITATION_REF_RE.sub(lambda m: " " * len(m.group(0)), working)
 
-    metrics: list[tuple[str, str]] = []
+    found: list[tuple[int, str, str]] = []
+    residual_chars = list(working)
+
     for m in _METRIC_RE.finditer(working):
         raw = m.group(0).strip()
-        if m.group("num") is not None and re.fullmatch(r"\d{4}", raw):
-            year_val = int(raw)
-            if 1900 <= year_val <= 2099:
-                continue
-        metrics.append((raw, _normalize_metric(raw)))
-    return metrics
+        for pos in range(m.start(), m.end()):
+            residual_chars[pos] = " "
+        key = _canonicalize_regex_match(m)
+        if key is None:
+            continue
+        found.append((m.start(), raw, key))
+
+    residual = "".join(residual_chars)
+    found.extend(_extract_word_metrics_with_spans(residual))
+    found.sort(key=lambda item: item[0])
+    return [(display, key) for _, display, key in found]
 
 
 def audit_resume_changelog(library_path: Path, changelog_path: Path) -> ChangelogAuditResult:

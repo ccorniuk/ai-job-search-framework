@@ -13,6 +13,7 @@ from pathlib import Path
 from job_search_framework.cli import main
 from job_search_framework.core import (
     TEMPLATE_FILES,
+    _extract_metrics,
     audit_resume_changelog,
     check_workspace,
     extract_library_entries,
@@ -314,6 +315,95 @@ class TestJobSearchFramework(unittest.TestCase):
             res = audit_resume_changelog(lib, cl)
             self.assertTrue(res.passed, f"Unexpected failure: missing={res.missing_ids}, claims={res.ungrounded_claims}")
             self.assertEqual(res.cited_ids, {1})
+
+    def test_written_numbers_and_canonical_metric_equivalence(self) -> None:
+        # Direct canonicalization checks (typed keys, exact Decimal scaling, no double extraction)
+        self.assertEqual(_extract_metrics("1.5 million dollars"), [("1.5 million dollars", "currency:1500000")])
+        self.assertEqual(_extract_metrics("Saved $500K and 10M USD"), [("$500K", "currency:500000"), ("10M USD", "currency:10000000")])
+        self.assertEqual(_extract_metrics("$0.5 million"), [("$0.5 million", "currency:500000")])
+        self.assertEqual(_extract_metrics("500k dollars"), [("500k dollars", "currency:500000")])
+        self.assertEqual(_extract_metrics("500,000 dollars"), [("500,000 dollars", "currency:500000")])
+        self.assertEqual(_extract_metrics("five hundred thousand dollars"), [("five hundred thousand dollars", "currency:500000")])
+        self.assertEqual(_extract_metrics("half a million dollars"), [("half a million dollars", "currency:500000")])
+        self.assertEqual(_extract_metrics("a quarter million"), [("a quarter million", "number:250000")])
+        self.assertEqual(_extract_metrics("a million"), [("a million", "number:1000000")])
+        self.assertEqual(_extract_metrics("a billion"), [("a billion", "number:1000000000")])
+        self.assertEqual(_extract_metrics("a thousand"), [("a thousand", "number:1000")])
+        self.assertEqual(_extract_metrics("one point five million dollars"), [("one point five million dollars", "currency:1500000")])
+        self.assertEqual(_extract_metrics("40%"), [("40%", "percent:40")])
+        self.assertEqual(_extract_metrics("40 percent"), [("40 percent", "percent:40")])
+        self.assertEqual(_extract_metrics("forty percent"), [("forty percent", "percent:40")])
+        self.assertEqual(_extract_metrics("3x"), [("3x", "multiplier:3")])
+        self.assertEqual(_extract_metrics("3-fold"), [("3-fold", "multiplier:3")])
+        self.assertEqual(_extract_metrics("threefold"), [("threefold", "multiplier:3")])
+        self.assertEqual(_extract_metrics("3 times"), [("3 times", "multiplier:3")])
+        self.assertEqual(_extract_metrics("three times"), [("three times", "multiplier:3")])
+        self.assertEqual(_extract_metrics("forty systems"), [("forty", "number:40")])
+        self.assertEqual(_extract_metrics("10k"), [("10k", "number:10000")])
+        self.assertEqual(_extract_metrics("15+"), [("15+", "number:15+")])
+        self.assertEqual(_extract_metrics("2000+ users"), [("2000+", "number:2000+")])
+        self.assertEqual(_extract_metrics("in 2024"), [])
+        self.assertEqual(_extract_metrics("one of the teams on a new system, first, second, third, once, zero-dependency"), [])
+        self.assertEqual(_extract_metrics("Built twenty-five workflows"), [("twenty-five", "number:25")])
+        self.assertEqual(
+            _extract_metrics("Saved ten million dollars and $1.5M"),
+            [("ten million dollars", "currency:10000000"), ("$1.5M", "currency:1500000")],
+        )
+        self.assertEqual(_extract_metrics("ten million+ dollars"), [("ten million+ dollars", "currency:10000000+")])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            def _run(lib_body: str, cl_body: str):
+                lp = Path(tmp) / "lib.md"
+                cp = Path(tmp) / "cl.md"
+                lp.write_text(f"## Work Experience\n\n{lib_body}\n", encoding="utf-8")
+                cp.write_text(f"{cl_body}\n", encoding="utf-8")
+                return audit_resume_changelog(lp, cp)
+
+            # Equivalent currency forms: $500K vs $500,000 / five hundred thousand dollars / $0.5M / 500k dollars / half a million dollars
+            for equiv in ("$500,000", "five hundred thousand dollars", "$0.5M", "$0.5 million", "500k dollars", "500,000 dollars", "half a million dollars"):
+                res = _run("**#1** Saved $500K.", f"| #1 | Saved {equiv} | Matched |")
+                self.assertTrue(res.passed, f"Expected $500K to ground {equiv!r}: {res.ungrounded_claims}")
+
+            # Equivalent currency forms: $1.5M vs $1,500,000 / 1.5 million dollars / one point five million dollars
+            for equiv in ("$1,500,000", "1.5 million dollars", "one point five million dollars"):
+                res = _run("**#1** Saved $1.5M.", f"| #1 | Saved {equiv} | Matched |")
+                self.assertTrue(res.passed, f"Expected $1.5M to ground {equiv!r}: {res.ungrounded_claims}")
+
+            # Fabrication firewall MUST catch written-out numbers
+            res_10m = _run("**#1** Managed 4 systems.", "| #1 | Saved ten million dollars | Bad |")
+            self.assertFalse(res_10m.passed)
+            self.assertEqual([c.metric for c in res_10m.ungrounded_claims], ["ten million dollars"])
+
+            res_40 = _run("**#1** Managed 4 systems.", "| #1 | Led forty systems | Bad |")
+            self.assertFalse(res_40.passed)
+            self.assertEqual([c.metric for c in res_40.ungrounded_claims], ["forty"])
+
+            # Non-quantitative prose must NOT false-positive
+            res_prose = _run("**#1** Managed 4 systems.", "| #1 | Worked with one of the teams on a new system | Ok |")
+            self.assertTrue(res_prose.passed, f"Unexpected false positive: {res_prose.ungrounded_claims}")
+
+            res_prose2 = _run("**#1** Managed 4 systems.", "| #1 | First zero-dependency rollout completed once across the org | Ok |")
+            self.assertTrue(res_prose2.passed, f"Unexpected false positive: {res_prose2.ungrounded_claims}")
+
+            # Percent equivalence and mismatch
+            res_pct_ok = _run("**#1** Cut latency 40%.", "| #1 | Cut latency forty percent | Matched |")
+            self.assertTrue(res_pct_ok.passed, f"Unexpected failure: {res_pct_ok.ungrounded_claims}")
+            res_pct_bad = _run("**#1** Cut latency 40%.", "| #1 | Cut latency fifty percent | Bad |")
+            self.assertFalse(res_pct_bad.passed)
+            self.assertEqual([c.metric for c in res_pct_bad.ungrounded_claims], ["fifty percent"])
+
+            # Multiplier equivalence
+            for equiv in ("three times", "3 times", "3-fold", "threefold"):
+                res_mult = _run("**#1** Improved throughput 3x.", f"| #1 | Improved throughput {equiv} | Matched |")
+                self.assertTrue(res_mult.passed, f"Expected 3x to ground {equiv!r}: {res_mult.ungrounded_claims}")
+
+            # Cross-kind mismatch (percent vs number vs currency) must fail
+            self.assertFalse(_run("**#1** Cut latency 40%.", "| #1 | Led 40 systems | Bad |").passed)
+            self.assertFalse(_run("**#1** Saved $10M.", "| #1 | Reached 10M users | Bad |").passed)
+
+            # Directional + on currency and numbers
+            self.assertTrue(_run("**#1** Saved $500K+.", "| #1 | Saved $500,000 | Matched |").passed)
+            self.assertFalse(_run("**#1** Saved $500K.", "| #1 | Saved $500,000+ | Bad |").passed)
 
     def test_parse_discovery_queue_fixes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
