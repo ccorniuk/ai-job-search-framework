@@ -8,7 +8,7 @@ import re
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime
-from decimal import Decimal
+from decimal import MAX_EMAX, MIN_EMIN, Decimal, localcontext
 from importlib import resources
 from pathlib import Path
 
@@ -127,27 +127,37 @@ _SCALE_MULTIPLIERS: dict[str, Decimal] = {
 }
 
 
+_HYPHEN_UNIT_DENYLIST = (
+    r"sql|shirts?|bars?|cells?|lymphocytes?|rex|resolution|dash|"
+    r"long|wide|tall|deep|high|thick|bit|byte|hz|ghz|mhz|watt|volt|"
+    r"amp|ohm|fps|rpm|dpi|ppi|nm|cm|mm|km|mg|kg|ms|ns|px"
+)
+
+
 def _scale_group(prefix: str, *, currency: bool = False) -> str:
     if currency:
         return (
             rf"(?P<{prefix}_scale>"
             r"\s*hundred\b(?:\s+(?:thousand|million|billion|trillion)\b)?"
             r"|\s*(?:thousand|million|billion|trillion|mm|mn|bn)\b"
-            r"|\s*[kKmMbBtT](?=$|[\s\-+,.:;!?)\]}'\"`*/<>=\u2013\u2014~|])"
+            rf"|[kKmMbBtT](?![A-Za-z0-9_\u00c0-\u024f]|-(?:{_HYPHEN_UNIT_DENYLIST})\b)"
+            rf"|[^\S\r\n]+[kKmMbBtT](?![A-Za-z0-9_\u00c0-\u024f]|(?<=[bB])/[cCwW]\b|(?<=[mM])&[aA]\b|-(?:{_HYPHEN_UNIT_DENYLIST})\b)"
             r")"
         )
     return (
         rf"(?P<{prefix}_scale>"
         r"\s*hundred\b(?:\s+(?:thousand|million|billion|trillion)\b)?"
         r"|\s*(?:thousand|million|billion|trillion|(?-i:MM)|mn|bn)\b"
-        r"|[kKmMbBtT](?![A-Za-z0-9_\u00c0-\u024f]|-(?:sql|shirts?|bars?|cells?|lymphocytes?|rex)\b)"
+        rf"|[kKmMbBtT](?![A-Za-z0-9_\u00c0-\u024f]|-(?:{_HYPHEN_UNIT_DENYLIST})\b)"
         r")"
     )
 
 
 _METRIC_RE = re.compile(
-    r"(?P<sci>(?<![A-Za-z0-9_\$.])(?<!\d,)(?P<sci_curr>\$|usd\s+)?(?P<sci_num>\d+(?:\.\d+)?)[eE](?P<sci_exp>[+-]?\d+)"
-    r"(?P<sci_plus>\+)?(?![A-Za-z0-9_]|\.\d))"
+    r"(?P<sci>(?<![A-Za-z0-9_\$.])(?<!\d,)(?:"
+    r"(?P<sci_curr>\$|usd\s+)(?P<sci_cnum>\d+(?:\.\d+)?)[eE](?P<sci_cexp>[+-]?\d+)(?P<sci_cplus>\+)?"
+    r"|(?P<sci_num>\d+(?:\.\d+)?)[eE](?P<sci_exp>[+-]?\d+)(?P<sci_pct>[^\S\r\n]*(?:%|percent\b|pct\b))?(?P<sci_plus>\+)?"
+    r")(?![A-Za-z0-9_]|\.\d))"
     r"|(?P<curr>(?<![A-Za-z0-9_])(?:\$|usd\s+)(?P<curr_num>\d+(?:,\d{3})*(?:\.\d+)?)(?!\d|,\d)"
     rf"(?:{_scale_group('curr', currency=True)})?"
     r"(?P<curr_plus>\+)?(?:(?:\s+|-)?(?:dollars?|bucks?|usd)\b)?(?![A-Za-z0-9_]|\.\d))"
@@ -227,7 +237,46 @@ _MULTIPLIER_VERBS: dict[str, Decimal] = {
     "tripled": Decimal(3),
     "quadrupled": Decimal(4),
 }
-_DOUBLED_IDIOM_PARTICLES: frozenset[str] = frozenset({"down", "as", "back", "over", "up"})
+_DOUBLED_IDIOM_PARTICLES: frozenset[str] = frozenset({"down", "back", "up"})
+_DOUBLED_OVER_IDIOMS: frozenset[str] = frozenset(
+    {"laughing", "in", "with", "crying", "coughing", "vomiting", "gasping", "gagging", "screaming", "pain"}
+)
+_DOUBLED_AS_ROLES: frozenset[str] = frozenset(
+    {
+        "lead", "leader", "manager", "director", "vp", "cto", "ceo", "cfo", "coo",
+        "engineer", "architect", "analyst", "owner", "chair", "host", "reviewer", "mentor",
+        "advisor", "consultant", "editor", "admin", "administrator", "coordinator", "specialist",
+        "backup", "fallback", "proxy", "gateway", "cache", "broker", "router",
+    }
+)
+_DOUBLED_AS_ROLE_MODIFIERS: frozenset[str] = frozenset(
+    {
+        "team", "project", "product", "program", "tech", "technical", "engineering",
+        "account", "sales", "ops", "software", "systems", "data", "ux", "ui", "design",
+        "scrum", "business", "customer", "support", "security", "cloud", "network",
+        "devops", "frontend", "backend", "fullstack", "staff", "senior", "principal",
+        "interim", "acting", "deputy", "associate", "assistant", "chief", "vice",
+        "solutions", "platform", "revenue", "marketing", "finance", "hr", "it", "qa", "test",
+        "lead", "vp",
+    }
+)
+_DOUBLED_AS_TEAM_HEADS: frozenset[str] = frozenset(
+    {
+        "lead", "leader", "captain", "member", "owner", "manager", "director",
+        "architect", "analyst", "engineer", "designer", "master", "specialist",
+        "developer", "consultant", "advisor", "coordinator", "administrator", "admin",
+        "officer", "scientist", "researcher", "strategist", "editor", "writer",
+        "mentor", "reviewer", "host", "chair", "liaison", "representative", "rep", "partner",
+        "engineering", "operator",
+    }
+)
+_DOUBLED_AS_ROLE_HEADS: frozenset[str] = _DOUBLED_AS_ROLES | _DOUBLED_AS_TEAM_HEADS
+_DOUBLED_AS_ROLE_FOLLOWERS: frozenset[str] = frozenset(
+    {
+        "", "for", "on", "of", "to", "at", "in", "and", "or", "with", "during", "since",
+        "from", "until", "while", "before", "after", "across", "through", "throughout", "when",
+    }
+)
 _FOLD_BASES: dict[str, Decimal] = {
     **{k: Decimal(v) for k, v in _WORD_ONES.items()},
     **{k: Decimal(v) for k, v in _WORD_TENS.items()},
@@ -794,20 +843,41 @@ def _canonicalize_regex_match(m: re.Match[str]) -> str | None:
         val = _scale_decimal(m.group("mag_num"), m.group("mag_scale"))
         return _format_metric_key("number", val, has_plus=bool(m.group("mag_plus")))
     if m.group("sci") is not None:
-        kind = "currency" if m.group("sci_curr") else "number"
-        has_plus = bool(m.group("sci_plus"))
-        raw_num = m.group("sci_num")
-        raw_exp = m.group("sci_exp")
-        sign = "-" if raw_exp.startswith("-") else ""
-        digits = raw_exp.lstrip("+-").lstrip("0") or "0"
-        if len(digits) > 3 or int(digits) > 100:
-            mantissa = _format_decimal(Decimal(raw_num))
-            exp_str = f"{sign}{digits}" if digits != "0" else "0"
-            suffix = "+" if has_plus else ""
-            return f"{kind}:{mantissa}e{exp_str}{suffix}"
-        exp = -int(digits) if sign == "-" else int(digits)
-        val = Decimal(raw_num) * (Decimal(10) ** exp)
-        return _format_metric_key(kind, val, has_plus=has_plus)
+        if m.group("sci_curr") is not None:
+            kind = "currency"
+            raw_num = m.group("sci_cnum")
+            raw_exp = m.group("sci_cexp")
+            has_plus = bool(m.group("sci_cplus"))
+        else:
+            kind = "percent" if m.group("sci_pct") is not None else "number"
+            raw_num = m.group("sci_num")
+            raw_exp = m.group("sci_exp")
+            has_plus = bool(m.group("sci_plus"))
+        with localcontext() as ctx:
+            raw_digits_len = len(raw_num.replace(".", ""))
+            sign = "-" if raw_exp.startswith("-") else ""
+            digits = raw_exp.lstrip("+-").lstrip("0") or "0"
+            ctx.prec = max(28, raw_digits_len + len(digits) + 32)
+            ctx.Emax = MAX_EMAX
+            ctx.Emin = MIN_EMIN
+            d = Decimal(raw_num).normalize()
+            if d.is_zero():
+                return _format_metric_key(kind, Decimal(0), has_plus=has_plus)
+            adj = d.adjusted()
+            mantissa_dec = d.scaleb(-adj)
+            mantissa = _format_decimal(mantissa_dec)
+            if len(digits) > 6 and abs(adj) < 1000:
+                if adj == 0:
+                    return f"{kind}:{mantissa}e{sign}{digits}{'+' if has_plus else ''}"
+            e = Decimal(sign + digits) + adj
+            if abs(e) > 100:
+                exp_str = format(e, "f")
+                if exp_str == "-0":
+                    exp_str = "0"
+                suffix = "+" if has_plus else ""
+                return f"{kind}:{mantissa}e{exp_str}{suffix}"
+            val = mantissa_dec * (Decimal(10) ** int(e))
+            return _format_metric_key(kind, val, has_plus=has_plus)
 
     num_str = m.group("num_val")
     has_plus = bool(m.group("num_plus"))
@@ -903,10 +973,41 @@ def _extract_word_metrics_with_spans(text: str) -> list[tuple[int, str, str]]:
                 and i + 1 < n
                 and _gap_ok(i, i + 1)
                 and text[end_char : tokens[i + 1][1]].strip() == ""
-                and tokens[i + 1][0] in _DOUBLED_IDIOM_PARTICLES
             ):
-                i += 1
-                continue
+                nxt = tokens[i + 1][0]
+                after = tokens[i + 2][0] if i + 2 < n and _gap_ok(i + 1, i + 2) else ""
+                is_doubled_as_role = False
+                if nxt == "as":
+                    idx = i + 2
+                    if idx < n and _gap_ok(idx - 1, idx) and tokens[idx][0] in {"a", "an", "the"}:
+                        idx += 1
+                    mods = 0
+                    while (
+                        mods < 3
+                        and idx < n
+                        and _gap_ok(idx - 1, idx)
+                        and tokens[idx][0] in _DOUBLED_AS_ROLE_MODIFIERS
+                        and (
+                            tokens[idx][0] not in _DOUBLED_AS_ROLE_HEADS
+                            or (
+                                idx + 1 < n
+                                and _gap_ok(idx, idx + 1)
+                                and tokens[idx + 1][0] in (_DOUBLED_AS_ROLE_MODIFIERS | _DOUBLED_AS_ROLE_HEADS)
+                            )
+                        )
+                    ):
+                        idx += 1
+                        mods += 1
+                    if idx < n and _gap_ok(idx - 1, idx) and tokens[idx][0] in _DOUBLED_AS_ROLE_HEADS:
+                        tail = tokens[idx + 1][0] if idx + 1 < n and _gap_ok(idx, idx + 1) else ""
+                        is_doubled_as_role = tail in _DOUBLED_AS_ROLE_FOLLOWERS
+                if (
+                    nxt in _DOUBLED_IDIOM_PARTICLES
+                    or (nxt == "over" and after in _DOUBLED_OVER_IDIOMS)
+                    or is_doubled_as_role
+                ):
+                    i += 1
+                    continue
             if left_ok and right_ok:
                 results.append(
                     (start_char, text[start_char:end_char], _format_metric_key("multiplier", _MULTIPLIER_VERBS[word]))

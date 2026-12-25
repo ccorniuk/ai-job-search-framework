@@ -739,6 +739,92 @@ class TestJobSearchFramework(unittest.TestCase):
             self.assertFalse(res.passed)
             self.assertEqual([c.metric for c in res.ungrounded_claims], ["1e101"])
 
+    def test_round4_codex_and_claude_fixes(self) -> None:
+        # 1. Currency scale denylist allows typographic punctuation and blocks $15 t-shirts / $5 b/c
+        self.assertEqual(_extract_metrics("Raised \u201c$5M\u201d seed"), [("$5M", "currency:5000000")])
+        self.assertEqual(_extract_metrics("$5M\u2026"), [("$5M", "currency:5000000")])
+        self.assertEqual(_extract_metrics("$5M(ARR)"), [("$5M", "currency:5000000")])
+        self.assertEqual(_extract_metrics("$5M&A"), [("$5M", "currency:5000000")])
+        self.assertEqual(_extract_metrics("$5M/yr"), [("$5M", "currency:5000000")])
+        self.assertEqual(_extract_metrics("$15 t-shirts"), [("$15", "currency:15")])
+        self.assertEqual(_extract_metrics("saved $5 b/c of X"), [("$5", "currency:5")])
+
+        # 2. Hyphenated technical/dimension compounds must not become magnitudes
+        self.assertEqual(_extract_metrics("Delivered 4K-resolution video"), [])
+        self.assertEqual(_extract_metrics("ran the 100m-dash"), [])
+        self.assertEqual(_extract_metrics("a 5m-long cable"), [])
+
+        # 3. Scientific notation percentages keep percent kind
+        self.assertEqual(_extract_metrics("Reduced errors by 1e-3%"), [("1e-3%", "percent:0.001")])
+        self.assertEqual(_extract_metrics("Boosted 1.5e1 percent+"), [("1.5e1 percent+", "percent:15+")])
+
+        # 4. Canonical scientific keys for equivalent mantissa/exponent, zero, precision, and huge exponents
+        self.assertEqual(_extract_metrics("1e101")[0][1], _extract_metrics("10e100")[0][1])
+        self.assertEqual(_extract_metrics("1e201")[0][1], _extract_metrics("10e200")[0][1])
+        self.assertEqual(_extract_metrics("0e999"), [("0e999", "number:0")])
+        self.assertEqual(_extract_metrics("0e500"), [("0e500", "number:0")])
+        self.assertEqual(_extract_metrics("0e5"), [("0e5", "number:0")])
+        self.assertEqual(_extract_metrics("10e" + "9" * 4301), [("10e" + "9" * 4301, "number:1e1" + "0" * 4301)])
+        self.assertEqual(_extract_metrics("1" + "0" * 1001 + "e-1000")[0][1], "number:10")
+        self.assertEqual(_extract_metrics("1" + "0" * 1000 + "e-1000")[0][1], "number:1")
+        self.assertEqual(_extract_metrics("0." + "0" * 1999 + "1e1000")[0][1], "number:1e-1000")
+        self.assertEqual(_extract_metrics("0." + "0" * 1999 + "1e-1000")[0][1], "number:1e-3000")
+        self.assertEqual(_extract_metrics("0." + "0" * 949 + "1e1000")[0][1], _extract_metrics("1e50")[0][1])
+        self.assertNotEqual(
+            _extract_metrics("1234567890123456789012345678901e200")[0][1],
+            _extract_metrics("1234567890123456789012345678900e200")[0][1],
+        )
+        # Newline must not bridge currency scale letter; Unicode horizontal spaces still work
+        self.assertEqual(_extract_metrics("Budget $5\nM&A team formed"), [("$5", "currency:5")])
+        self.assertEqual(_extract_metrics("Annual revenue was $5 M/yr"), [("$5 M", "currency:5000000")])
+        self.assertEqual(_extract_metrics("Salary $120 k/yr"), [("$120 k", "currency:120000")])
+        self.assertEqual(_extract_metrics("Paid $5 M&A filing fees"), [("$5", "currency:5")])
+        self.assertEqual(_extract_metrics("$5\u202fM and $5\u2009M"), [("$5 M", "currency:5000000"), ("$5 M", "currency:5000000")])
+        # Huge exponent (> default Emax=999999) must not raise decimal.Overflow
+        huge_1m = "1e" + "9" * 1_000_001
+        self.assertEqual(_extract_metrics(huge_1m), [(huge_1m, f"number:{huge_1m}")])
+
+        # 5. Real doubling claims with "over" and "as" stay extracted while idioms stay suppressed
+        self.assertEqual(_extract_metrics("Revenue doubled over three years"), [("doubled", "multiplier:2"), ("three", "number:3")])
+        self.assertEqual(_extract_metrics("Revenue doubled over two quarters"), [("doubled", "multiplier:2"), ("two", "number:2")])
+        self.assertEqual(_extract_metrics("Revenue doubled as demand increased"), [("doubled", "multiplier:2")])
+        self.assertEqual(_extract_metrics("Revenue doubled as the company expanded"), [("doubled", "multiplier:2")])
+        self.assertEqual(_extract_metrics("Revenue doubled as team productivity improved"), [("doubled", "multiplier:2")])
+        self.assertEqual(_extract_metrics("Sales doubled as a result of the campaign"), [("doubled", "multiplier:2")])
+        self.assertEqual(_extract_metrics("Revenue doubled as the market grew"), [("doubled", "multiplier:2")])
+        self.assertEqual(_extract_metrics("Throughput doubled as cache hit rate improved"), [("doubled", "multiplier:2")])
+        self.assertEqual(_extract_metrics("Revenue doubled as engineer headcount grew"), [("doubled", "multiplier:2")])
+        self.assertEqual(_extract_metrics("Revenue doubled as team member count grew"), [("doubled", "multiplier:2")])
+        self.assertEqual(_extract_metrics("Revenue doubled as the sales manager expanded distribution."), [("doubled", "multiplier:2")])
+        self.assertEqual(_extract_metrics("Revenue doubled as the software engineer improved performance."), [("doubled", "multiplier:2")])
+        self.assertEqual(_extract_metrics("Revenue doubled as the customer support specialist reduced churn."), [("doubled", "multiplier:2")])
+        self.assertEqual(_extract_metrics("Throughput doubled as the cache hit rate improved."), [("doubled", "multiplier:2")])
+        self.assertEqual(_extract_metrics("Revenue doubled as the engineer headcount grew."), [("doubled", "multiplier:2")])
+        self.assertEqual(_extract_metrics("Output doubled as the team member count grew."), [("doubled", "multiplier:2")])
+        self.assertEqual(_extract_metrics("Deploys doubled as the lead time fell."), [("doubled", "multiplier:2")])
+        self.assertEqual(_extract_metrics("ARR doubled as the CTO rebuilt the stack."), [("doubled", "multiplier:2")])
+        self.assertEqual(_extract_metrics("Doubled over laughing"), [])
+        self.assertEqual(_extract_metrics("Doubled as team lead"), [])
+        self.assertEqual(_extract_metrics("Doubled as a team lead"), [])
+        self.assertEqual(_extract_metrics("Doubled as a project manager"), [])
+        self.assertEqual(_extract_metrics("Doubled as product owner"), [])
+        self.assertEqual(_extract_metrics("Doubled as a software engineer."), [])
+        self.assertEqual(_extract_metrics("Doubled as a UX designer."), [])
+        self.assertEqual(_extract_metrics("Doubled as a scrum master."), [])
+        self.assertEqual(_extract_metrics("Doubled as a business analyst."), [])
+        self.assertEqual(_extract_metrics("Doubled as a customer support specialist."), [])
+        self.assertEqual(_extract_metrics("Doubled as a designer."), [])
+        self.assertEqual(_extract_metrics("Doubled as a developer."), [])
+        self.assertEqual(_extract_metrics("Doubled as a researcher."), [])
+        self.assertEqual(_extract_metrics("Doubled as a writer."), [])
+        self.assertEqual(_extract_metrics("Doubled as the director"), [])
+        self.assertEqual(_extract_metrics("He doubled as a software engineer and PM"), [])
+        self.assertEqual(_extract_metrics("Doubled as lead engineer"), [])
+        self.assertEqual(_extract_metrics("I doubled as a project manager across three teams"), [("three", "number:3")])
+        self.assertEqual(_extract_metrics("I doubled as a mentor throughout the internship"), [])
+        self.assertEqual(_extract_metrics("Doubled as interim senior product manager"), [])
+        self.assertEqual(_extract_metrics("Doubled as tech lead when the manager left"), [])
+
 
 if __name__ == "__main__":
     unittest.main()
