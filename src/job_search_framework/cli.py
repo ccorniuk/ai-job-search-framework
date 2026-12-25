@@ -81,7 +81,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
 
         if args.command == "status":
-            summary = summarize_pipeline(args.dir.expanduser())
+            work_dir = args.dir.expanduser()
+            if not work_dir.is_dir():
+                raise FileNotFoundError(f"Workspace directory not found: {work_dir}")
+            summary = summarize_pipeline(work_dir)
             if args.as_json:
                 print(json.dumps(summary, indent=2))
                 return 0
@@ -97,7 +100,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
 
         if args.command == "followups":
-            due = find_due_followups(args.dir.expanduser() / "tracker.csv")
+            work_dir = args.dir.expanduser()
+            if not work_dir.is_dir():
+                raise FileNotFoundError(f"Workspace directory not found: {work_dir}")
+            tracker_path = work_dir / "tracker.csv"
+            if not tracker_path.is_file():
+                raise FileNotFoundError(f"tracker.csv not found in workspace: {work_dir}")
+            due = find_due_followups(tracker_path)
             if not due:
                 print("No follow-ups due today.")
                 return 0
@@ -127,17 +136,32 @@ def main(argv: Sequence[str] | None = None) -> int:
             if not audit.cited_ids:
                 print("[FAIL] No `#N` library entry references found in changelog (fabrication firewall requires entry citations).")
                 return 1
+            failed = False
             if audit.missing_ids:
                 missing_str = ", ".join(f"#{n}" for n in audit.missing_ids)
                 print(f"[FAIL] Hallucinated/missing library entry reference(s) in changelog: {missing_str}")
+                failed = True
+            if audit.ungrounded_claims:
+                print(
+                    f"[FAIL] Ungrounded numeric metric(s) in changelog ({len(audit.ungrounded_claims)} claim(s)):"
+                )
+                for claim in audit.ungrounded_claims:
+                    refs = ", ".join(f"#{n}" for n in claim.cited_ids)
+                    print(
+                        f"  - line {claim.line_number} (cites {refs}): "
+                        f"{claim.metric!r} not found in cited entry text"
+                    )
+                failed = True
+            if failed:
                 return 1
             print(
-                f"[PASS] Fabrication firewall verified: all {len(audit.cited_ids)} cited entry ID(s) "
-                f"exist in experience-library.md ({len(audit.library_ids)} total library entries)."
+                f"[PASS] Fabrication firewall verified (entry IDs & numeric metrics grounded; "
+                f"review qualitative wording manually): {len(audit.cited_ids)} cited entry ID(s) "
+                f"checked against {len(audit.library_ids)} library entries."
             )
             return 0
 
-    except (FileNotFoundError, ValueError) as exc:
+    except (OSError, ValueError) as exc:
         print(f"job-search: error: {exc}", file=sys.stderr)
         return 1
 

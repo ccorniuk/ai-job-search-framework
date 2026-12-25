@@ -1,4 +1,4 @@
-"""Unit tests for ai-job-search-framework companion CLI and fabrication-firewall checks."""
+"""Unit and regression tests for ai-job-search-framework companion CLI and fabrication firewall."""
 
 from __future__ import annotations
 
@@ -6,17 +6,24 @@ import io
 import json
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from datetime import date
 from pathlib import Path
 
 from job_search_framework.cli import main
 from job_search_framework.core import (
+    TEMPLATE_FILES,
     audit_resume_changelog,
     check_workspace,
+    extract_library_entries,
     find_due_followups,
+    init_workspace,
+    parse_discovery_queue,
     summarize_pipeline,
 )
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+PKG_ROOT = REPO_ROOT / "src" / "job_search_framework"
 
 
 class TestJobSearchFramework(unittest.TestCase):
@@ -34,6 +41,9 @@ class TestJobSearchFramework(unittest.TestCase):
             proj_txt = (work / "PROJECT-INSTRUCTIONS.md").read_text(encoding="utf-8")
             self.assertIn("Alex Rivera", proj_txt)
             self.assertNotIn("{{USER_NAME}}", proj_txt)
+            lib_txt = (work / "experience-library.md").read_text(encoding="utf-8")
+            self.assertIn("Alex Rivera", lib_txt)
+            self.assertNotIn("{{USER_NAME}}", lib_txt)
 
             # 2. Populate realistic tracker.csv + discovery-queue.md
             (work / "tracker.csv").write_text(
@@ -93,6 +103,16 @@ class TestJobSearchFramework(unittest.TestCase):
             good_res = audit_resume_changelog(lib, good_cl)
             self.assertTrue(good_res.passed)
             self.assertEqual(good_res.missing_ids, [])
+            self.assertEqual(good_res.ungrounded_claims, [])
+
+            buf_pass = io.StringIO()
+            with redirect_stdout(buf_pass):
+                rc_pass = main(["audit-changelog", "--library", str(lib), "--changelog", str(good_cl)])
+            self.assertEqual(rc_pass, 0)
+            self.assertIn(
+                "Fabrication firewall verified (entry IDs & numeric metrics grounded; review qualitative wording manually)",
+                buf_pass.getvalue(),
+            )
 
             bad_res = audit_resume_changelog(lib, bad_cl)
             self.assertFalse(bad_res.passed)
@@ -103,6 +123,291 @@ class TestJobSearchFramework(unittest.TestCase):
                 rc_bad = main(["audit-changelog", "--library", str(lib), "--changelog", str(bad_cl)])
             self.assertEqual(rc_bad, 1)
             self.assertIn("#99", buf_aud.getvalue())
+
+    def test_bundled_templates_match_top_level_byte_for_byte(self) -> None:
+        """Fault #22 guard: bundled package assets must stay byte-for-byte identical to repo root copies."""
+        for fname in TEMPLATE_FILES:
+            top = REPO_ROOT / "templates" / fname
+            bundled = PKG_ROOT / "templates" / fname
+            self.assertTrue(bundled.is_file(), f"Missing bundled template: {bundled}")
+            self.assertEqual(
+                top.read_bytes(),
+                bundled.read_bytes(),
+                f"Template drift detected between {top} and {bundled}",
+            )
+
+        top_proj = REPO_ROOT / "PROJECT-INSTRUCTIONS.md"
+        bundled_proj = PKG_ROOT / "PROJECT-INSTRUCTIONS.md"
+        self.assertTrue(bundled_proj.is_file(), f"Missing bundled {bundled_proj}")
+        self.assertEqual(top_proj.read_bytes(), bundled_proj.read_bytes())
+
+    def test_init_workspace_uses_bundled_resources_and_explicit_repo_root(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ws_bundled = Path(tmp) / "bundled-ws"
+            written = init_workspace(ws_bundled, user_name="Jordan Lee", tracks=3)
+            self.assertTrue(written)
+            for fname in TEMPLATE_FILES:
+                self.assertTrue((ws_bundled / fname).is_file())
+            self.assertIn("Jordan Lee", (ws_bundled / "experience-library.md").read_text(encoding="utf-8"))
+            self.assertIn("Jordan Lee", (ws_bundled / "PROJECT-INSTRUCTIONS.md").read_text(encoding="utf-8"))
+            self.assertIn("3", (ws_bundled / "PROJECT-INSTRUCTIONS.md").read_text(encoding="utf-8"))
+
+            ws_explicit = Path(tmp) / "explicit-ws"
+            init_workspace(ws_explicit, user_name="Sam Chen", repo_root=REPO_ROOT)
+            self.assertIn("Sam Chen", (ws_explicit / "experience-library.md").read_text(encoding="utf-8"))
+
+    def test_init_workspace_rejects_empty_user_name(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            buf_err = io.StringIO()
+            with redirect_stderr(buf_err):
+                rc = main(["init", "--name", "   ", "--dir", str(Path(tmp) / "ws")])
+            self.assertEqual(rc, 1)
+            self.assertIn("user_name", buf_err.getvalue())
+
+    def test_fault23_extract_library_entries_scopes_and_ignores_role_containers(self) -> None:
+        lib_text = (
+            "# Experience Library\n\n"
+            "## Contact Information\n\n"
+            "1. Not an achievement.\n\n"
+            "## Work Experience\n\n"
+            "### Entry #1\n"
+            "**Company:** ExampleCo\n"
+            "**Title:** Ops Lead\n"
+            "**Dates:** 2022 -- 2025\n"
+            "**Location:** Remote\n\n"
+            "**Achievements:**\n\n"
+            "**#1** Managed 4 systems across the team.\n"
+            "- Tags: [ops, automation]\n\n"
+            "- #2 Saved $1.5M annually across 10,000 accounts.\n\n"
+            "### Entry #2\n"
+            "**Company:** OtherCo\n"
+            "**Title:** Architect\n"
+            "**Dates:** 2020 -- 2022\n\n"
+            "**Achievements:**\n\n"
+            "- **#3**: Cut latency by 40% with 3x throughput and 15+ playbooks.\n\n"
+            "**Entry #4** Consolidated $500K in vendor spend.\n\n"
+            "## Validation Rules\n\n"
+            "1. Education credentials are never altered.\n"
+            "2. Achievement text comes from this library only. No fabrication.\n"
+            "3. Verify dates.\n\n"
+            "## Notes\n\n"
+            "5. Should never be parsed.\n"
+        )
+        entries = extract_library_entries(lib_text)
+        self.assertEqual(set(entries.keys()), {1, 2, 3, 4})
+        self.assertIn("Managed 4 systems", entries[1])
+        self.assertNotIn("ExampleCo", entries[1])
+        self.assertIn("Saved $1.5M", entries[2])
+        self.assertNotIn("Validation Rules", entries[2])
+        self.assertIn("40%", entries[3])
+        self.assertIn("$500K", entries[4])
+
+    def test_fault23_extract_library_entries_without_work_experience_heading(self) -> None:
+        lib_text = (
+            "# Experience Library\n\n"
+            "### Entry #1\n"
+            "Built 4 internal tools.\n\n"
+            "## Validation Rules\n\n"
+            "1. No fabrication.\n"
+            "2. Education is immutable.\n\n"
+            "## Instructions\n\n"
+            "3. Keep it crisp.\n"
+        )
+        entries = extract_library_entries(lib_text)
+        self.assertEqual(set(entries.keys()), {1})
+        self.assertEqual(entries[1], "Built 4 internal tools.")
+
+    def test_fault23_fabrication_firewall_catches_inflated_metrics_and_validation_rules(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            lib = Path(tmp) / "experience-library.md"
+            cl = Path(tmp) / "changelog.md"
+            lib.write_text(
+                "# Experience Library\n\n"
+                "## Work Experience\n\n"
+                "### Entry #1\n"
+                "**Company:** ExampleCo\n"
+                "**Title:** Ops Lead\n"
+                "**Dates:** 2022 -- 2025\n\n"
+                "**Achievements:**\n\n"
+                "**#1** Managed 4 systems across the team.\n"
+                "- Tags: [ops]\n\n"
+                "## Validation Rules\n\n"
+                "1. Education credentials are never altered.\n"
+                "2. Achievement text comes from this library only.\n",
+                encoding="utf-8",
+            )
+            cl.write_text(
+                "## Resume Changelog\n\n"
+                "| Library Entry # | Achievement | Why Selected |\n"
+                "|----------------|-------------|-------------|\n"
+                "| #1 | Built 40 systems, saving $10M annually | Required |\n"
+                "| #2 | Cited rule mistakenly parsed before | Required |\n",
+                encoding="utf-8",
+            )
+            res = audit_resume_changelog(lib, cl)
+            self.assertFalse(res.passed)
+            self.assertEqual(res.library_ids, {1})
+            self.assertEqual(res.missing_ids, [2])
+            flagged_metrics = {c.metric for c in res.ungrounded_claims}
+            self.assertIn("40", flagged_metrics)
+            self.assertIn("$10M", flagged_metrics)
+
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = main(["audit-changelog", "--library", str(lib), "--changelog", str(cl)])
+            self.assertEqual(rc, 1)
+            out = buf.getvalue()
+            self.assertIn("#2", out)
+            self.assertIn("line 5", out)
+            self.assertIn("40", out)
+            self.assertIn("$10M", out)
+
+    def test_fault23_metric_normalization_and_multi_entry_pooling(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            lib = Path(tmp) / "experience-library.md"
+            cl = Path(tmp) / "changelog.md"
+            lib.write_text(
+                "## Work Experience\n\n"
+                "**#1** Scaled platform to 10,000 users and saved $1.5M in 2024.\n"
+                "**#2** Cut runtime 40% with 3x throughput and 15+ playbooks.\n",
+                encoding="utf-8",
+            )
+            cl.write_text(
+                "## Resume Changelog\n\n"
+                "1. | #1 | Scaled to 10000 users, saving $1.5m (in 2025) | Matched |\n"
+                "- | Entries #1, #2 | 10000 users, $1.5 million saved, 40 % faster, 3X throughput, 15 playbooks | Pooled |\n",
+                encoding="utf-8",
+            )
+            res = audit_resume_changelog(lib, cl)
+            self.assertTrue(res.passed, f"Unexpected failures: missing={res.missing_ids}, claims={res.ungrounded_claims}")
+            self.assertEqual(res.cited_ids, {1, 2})
+
+            # Inflating 15 -> 15+ must fail!
+            lib_no_plus = Path(tmp) / "lib2.md"
+            cl_plus = Path(tmp) / "cl2.md"
+            lib_no_plus.write_text("## Work Experience\n\n**#1** Built 15 automations.\n", encoding="utf-8")
+            cl_plus.write_text("| #1 | Built 15+ automations | Required |\n", encoding="utf-8")
+            self.assertFalse(audit_resume_changelog(lib_no_plus, cl_plus).passed)
+
+            # 4 vs 40 and 4% vs 40% must fail!
+            lib_small = Path(tmp) / "lib3.md"
+            cl_big = Path(tmp) / "cl3.md"
+            lib_small.write_text("## Work Experience\n\n**#1** Reduced errors by 4% across 4 teams.\n", encoding="utf-8")
+            cl_big.write_text("| #1 | Reduced errors by 40% across 40 teams | Required |\n", encoding="utf-8")
+            bad = audit_resume_changelog(lib_small, cl_big)
+            self.assertFalse(bad.passed)
+            self.assertEqual({c.metric for c in bad.ungrounded_claims}, {"40%", "40"})
+
+    def test_fault23_ignores_non_citation_tokens_urls_and_code_spans(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            lib = Path(tmp) / "experience-library.md"
+            cl = Path(tmp) / "changelog.md"
+            lib.write_text("## Work Experience\n\n**#1** Shipped automation pipeline.\n", encoding="utf-8")
+            cl.write_text(
+                "| #1 | Shipped pipeline | PR #42, Issue #77, Ranked #1, color: #333, hex #121318, `#99` |\n"
+                "See [docs](https://example.com/guide#88) and https://example.com/jobs/999#55.\n"
+                "```markdown\n"
+                "| #777 | Example only |\n"
+                "```\n",
+                encoding="utf-8",
+            )
+            res = audit_resume_changelog(lib, cl)
+            self.assertTrue(res.passed, f"Unexpected failure: missing={res.missing_ids}, claims={res.ungrounded_claims}")
+            self.assertEqual(res.cited_ids, {1})
+
+    def test_parse_discovery_queue_fixes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            q = Path(tmp) / "discovery-queue.md"
+            q.write_text(
+                "### [Job Title] -- [Company Name]\n"
+                "- **URL:** https://template.example/job\n"
+                "- **Date Found:** 2026-12-01\n"
+                "- **Light Fit:** [WATCHLIST] Placeholder should not leak.\n\n"
+                "### Senior Builder -- NoLeakCorp\n"
+                "- **URL:** [Apply Here](https://noleak.example/jobs/1)\n"
+                "- **Date Found:** 2026-12-10\n\n"
+                "### [WATCHLIST] AI Architect -- WatchCo\n"
+                "- **URL:** <https://watchco.example/careers/9>\n"
+                "- **Date Found:** 2026-12-09\n\n"
+                "## Notes\n"
+                "- **URL:** https://should-not-overwrite.example/bad\n"
+                "- **Light Fit:** [WATCHLIST] Should not bleed into previous item.\n",
+                encoding="utf-8",
+            )
+            items = parse_discovery_queue(q, today=date(2026, 12, 11), ttl_days=7)
+            self.assertEqual(len(items), 2)
+
+            # First real item must NOT inherit date, url, or watchlist from skipped [Job Title] placeholder!
+            self.assertEqual(items[0].heading, "Senior Builder -- NoLeakCorp")
+            self.assertEqual(items[0].url, "https://noleak.example/jobs/1")
+            self.assertEqual(items[0].date_found, date(2026, 12, 10))
+            self.assertFalse(items[0].is_watchlist)
+            self.assertFalse(items[0].is_stale)
+
+            # Second real item detects [WATCHLIST] in heading, parses <url>, and stops at ## Notes boundary!
+            self.assertEqual(items[1].heading, "[WATCHLIST] AI Architect -- WatchCo")
+            self.assertEqual(items[1].url, "https://watchco.example/careers/9")
+            self.assertTrue(items[1].is_watchlist)
+
+    def test_tracker_encoding_and_check_workspace_validations(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp) / "ws"
+            init_workspace(work, user_name="Taylor", repo_root=REPO_ROOT)
+
+            # UTF-8 BOM (Excel export) with valid row, malformed date, unquoted comma shift, non-HTTP URL, empty company
+            tracker_bom = (
+                "company,title,track,status,fit_verdict,date_discovered,date_evaluated,date_applied,date_interview_scheduled,next_follow_up_date,url,notes\n"
+                "Acme,Lead,A,applied,Strong Fit,2026-12-01,2026-12-02,2026-12-03,,2026-12-10,https://acme.example/1,ok\n"
+                ",Ops Mgr,A,   ,Worth a Shot,12/01/2026,,,2026-1-5,,ftp://bad.example/2,bad row\n"
+                "CommaCo,Role, Inc,A,applied,Pass,2026-12-01,,, ,2026-12-10,https://comma.example/3,shifted\n"
+            )
+            (work / "tracker.csv").write_bytes(tracker_bom.encode("utf-8-sig"))
+
+            summary = summarize_pipeline(work, today=date(2026, 12, 11))
+            # Whitespace-only status must bucket under "unknown", never ""
+            self.assertIn("unknown", summary["by_status"])
+            self.assertNotIn("", summary["by_status"])
+
+            chk = check_workspace(work, today=date(2026, 12, 11))
+            joined_errs = "\n".join(chk.errors)
+            self.assertIn("malformed date_discovered date '12/01/2026'", joined_errs)
+            self.assertIn("malformed date_interview_scheduled date '2026-1-5'", joined_errs)
+            self.assertIn("non-HTTP(S) listing URL: ftp://bad.example/2", joined_errs)
+            self.assertIn("row 3 (?)", joined_errs)
+            self.assertIn("extra column(s) from unquoted comma(s)", joined_errs)
+
+            # {{CITY, STATE}} placeholder in experience-library.md must be flagged
+            joined_warns = "\n".join(chk.warnings)
+            self.assertIn("{{CITY, STATE}}", joined_warns)
+
+            # cp1252 fallback (Excel legacy CSV)
+            tracker_cp1252 = (
+                "company,title,track,status,fit_verdict,date_discovered,date_evaluated,date_applied,date_interview_scheduled,next_follow_up_date,url,notes\n"
+                "CaféCorp,Ops Lead,A,applied,Strong Fit,2026-12-01,,, ,2026-12-10,https://cafe.example/1,naïve note — test\n"
+            )
+            (work / "tracker.csv").write_bytes(tracker_cp1252.encode("cp1252"))
+            s2 = summarize_pipeline(work, today=date(2026, 12, 11))
+            self.assertEqual(s2["tracker_total"], 1)
+
+    def test_cli_status_and_followups_fail_cleanly_on_missing_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            missing_dir = Path(tmp) / "does-not-exist"
+
+            for cmd in (["status", "--dir", str(missing_dir)], ["followups", "--dir", str(missing_dir)]):
+                err = io.StringIO()
+                with redirect_stderr(err):
+                    rc = main(cmd)
+                self.assertEqual(rc, 1)
+                self.assertIn("not found", err.getvalue().lower())
+
+            # Existing dir without tracker.csv -> followups exits 1
+            empty_dir = Path(tmp) / "empty"
+            empty_dir.mkdir()
+            err = io.StringIO()
+            with redirect_stderr(err):
+                rc = main(["followups", "--dir", str(empty_dir)])
+            self.assertEqual(rc, 1)
+            self.assertIn("tracker.csv not found", err.getvalue().lower())
 
 
 if __name__ == "__main__":

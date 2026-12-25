@@ -30,5 +30,11 @@ Issues = "https://github.com/ccorniuk/ai-job-search-framework/issues"
 [project.scripts]
 job-search = "job_search_framework.cli:main"
 
+[tool.setuptools]
+include-package-data = true
+
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+job_search_framework = ["templates/*", "PROJECT-INSTRUCTIONS.md"]
