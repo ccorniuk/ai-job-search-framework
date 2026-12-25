@@ -499,6 +499,157 @@ class TestJobSearchFramework(unittest.TestCase):
             self.assertEqual(rc, 1)
             self.assertIn("tracker.csv not found", err.getvalue().lower())
 
+    def test_review_fixes_regex_ascii_boundaries_and_separators(self) -> None:
+        # 1. re.ASCII prevents Unicode casefold crash on Turkish dotless ı
+        self.assertEqual(_extract_metrics("$5 m\u0131llion"), [("$5", "currency:5")])
+
+        # 2a. Currency boundary rejects "$100Mbps" instead of extracting currency:100
+        self.assertEqual(_extract_metrics("$100Mbps"), [])
+        self.assertEqual(_extract_metrics("100Mbps"), [])
+        self.assertEqual(_extract_metrics("$100.5.6"), [])
+        # Legitimate trailing punctuation still parses
+        self.assertEqual(_extract_metrics("$100, saved $500K."), [("$100", "currency:100"), ("$500K", "currency:500000")])
+
+        # 2b. Malformed thousands separators must not truncate "$1,2345" -> "$1,234"
+        self.assertEqual(_extract_metrics("$1,2345"), [])
+        self.assertEqual(_extract_metrics("$1,234,56"), [])
+        self.assertEqual(_extract_metrics("1,2345%"), [])
+        self.assertEqual(_extract_metrics("1,2345x"), [])
+        self.assertEqual(_extract_metrics("1,2345k"), [])
+        self.assertEqual(_extract_metrics("$1,234, then saved"), [("$1,234", "currency:1234")])
+        self.assertEqual(_extract_metrics("$1,234.56"), [("$1,234.56", "currency:1234.56")])
+
+        # 2c. Leading dot must not produce false percent:5 or multiplier:5
+        self.assertEqual(_extract_metrics(".5%"), [])
+        self.assertEqual(_extract_metrics(".5x"), [])
+        self.assertEqual(_extract_metrics("0.5%"), [("0.5%", "percent:0.5")])
+        self.assertEqual(_extract_metrics("0.5x"), [("0.5x", "multiplier:0.5")])
+
+        # 2d. Numeric multipliers preserve trailing '+'
+        self.assertEqual(_extract_metrics("3x+"), [("3x+", "multiplier:3+")])
+        self.assertEqual(_extract_metrics("3X+"), [("3X+", "multiplier:3+")])
+        self.assertEqual(_extract_metrics("3 times+"), [("3 times+", "multiplier:3+")])
+        self.assertEqual(_extract_metrics("3-fold+"), [("3-fold+", "multiplier:3+")])
+
+    def test_review_fixes_scales_and_t_sql_regression(self) -> None:
+        # 3a. Single-letter scale must not bridge whitespace or allow trailing hyphen
+        self.assertEqual(_extract_metrics("5 T-SQL"), [("5", "number:5")])
+        self.assertEqual(_extract_metrics("3 T-shirts"), [("3", "number:3")])
+        self.assertEqual(_extract_metrics("5T-SQL"), [])
+        self.assertEqual(_extract_metrics("3T-shirts"), [])
+        self.assertEqual(_extract_metrics("10 m"), [("10", "number:10")])
+
+        # 3b. MM, mn, bn scales (attached or space-separated for word-like scales)
+        self.assertEqual(_extract_metrics("$10MM"), [("$10MM", "currency:10000000")])
+        self.assertEqual(_extract_metrics("$10 mn"), [("$10 mn", "currency:10000000")])
+        self.assertEqual(_extract_metrics("$10bn"), [("$10bn", "currency:10000000000")])
+        self.assertEqual(_extract_metrics("10MM users"), [("10MM", "number:10000000")])
+        self.assertEqual(_extract_metrics("2.5 bn"), [("2.5 bn", "number:2500000000")])
+        self.assertEqual(_extract_metrics("10 mn USD"), [("10 mn USD", "currency:10000000")])
+
+        # 3c. "5 hundred" and chained "5 hundred thousand"
+        self.assertEqual(_extract_metrics("5 hundred employees"), [("5 hundred", "number:500")])
+        self.assertEqual(_extract_metrics("5 hundred thousand"), [("5 hundred thousand", "number:500000")])
+        self.assertEqual(_extract_metrics("$5 hundred thousand"), [("$5 hundred thousand", "currency:500000")])
+        self.assertEqual(_extract_metrics("5 hundred thousand dollars"), [("5 hundred thousand dollars", "currency:500000")])
+        self.assertEqual(_extract_metrics("5 hundred million"), [("5 hundred million", "number:500000000")])
+
+    def test_review_fixes_article_compounds_and_fractional_phrases(self) -> None:
+        # 4a. Article-prefixed compound numbers
+        self.assertEqual(_extract_metrics("a hundred and fifty"), [("a hundred and fifty", "number:150")])
+        self.assertEqual(_extract_metrics("a thousand five hundred dollars"), [("a thousand five hundred dollars", "currency:1500")])
+        self.assertEqual(
+            _extract_metrics("a million two hundred thousand dollars"),
+            [("a million two hundred thousand dollars", "currency:1200000")],
+        )
+        self.assertEqual(_extract_metrics("a hundred and fifty percent"), [("a hundred and fifty percent", "percent:150")])
+        self.assertEqual(_extract_metrics("a new system"), [])
+
+        # 4b. "and a half" fractional word phrases
+        self.assertEqual(
+            _extract_metrics("three and a half million dollars"),
+            [("three and a half million dollars", "currency:3500000")],
+        )
+        self.assertEqual(_extract_metrics("two and a half thousand"), [("two and a half thousand", "number:2500")])
+        self.assertEqual(_extract_metrics("one and a half million"), [("one and a half million", "number:1500000")])
+        self.assertEqual(_extract_metrics("five and a half percent"), [("five and a half percent", "percent:5.5")])
+
+    def test_review_fixes_sentinel_masking_scientific_and_multiplier_verbs(self) -> None:
+        # 5. Sentinel masking prevents word numbers merging across removed numeric/date/ref spans
+        self.assertEqual(_extract_metrics("twenty 2024 five-star"), [("twenty", "number:20"), ("five", "number:5")])
+        self.assertEqual(
+            _extract_metrics("twenty 2026-01-01 five"),
+            [("twenty", "number:20"), ("five", "number:5")],
+        )
+        self.assertEqual(
+            _extract_metrics("ten PR #42 million dollars"),
+            [("ten", "number:10"), ("million dollars", "currency:1000000")],
+        )
+
+        # 8a. Scientific notation (skip hex/IDs)
+        self.assertEqual(_extract_metrics("1.5e6"), [("1.5e6", "number:1500000")])
+        self.assertEqual(_extract_metrics("2e5"), [("2e5", "number:200000")])
+        self.assertEqual(_extract_metrics("1.5E+6"), [("1.5E+6", "number:1500000")])
+        self.assertEqual(_extract_metrics("1.5e-2"), [("1.5e-2", "number:0.015")])
+        self.assertEqual(_extract_metrics("2e5+"), [("2e5+", "number:200000+")])
+        self.assertEqual(_extract_metrics("a1e6"), [])
+        self.assertEqual(_extract_metrics("0x1e6"), [])
+        self.assertEqual(_extract_metrics("commit 3e5f8"), [])
+        self.assertEqual(_extract_metrics("1e1000"), [])
+
+        # 8b. Unambiguous standalone multiplier verbs
+        self.assertEqual(_extract_metrics("Doubled throughput"), [("Doubled", "multiplier:2")])
+        self.assertEqual(_extract_metrics("tripled output"), [("tripled", "multiplier:3")])
+        self.assertEqual(_extract_metrics("quadrupled ARR"), [("quadrupled", "multiplier:4")])
+        self.assertEqual(_extract_metrics("redoubled efforts"), [])
+        self.assertEqual(_extract_metrics("doubled-down on quality"), [])
+        self.assertEqual(_extract_metrics("double-checked logs"), [])
+
+    def test_review_fixes_backtick_bypass_and_year_unit_nouns(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            def _run(lib_body: str, cl_body: str):
+                lp = Path(tmp) / "lib.md"
+                cp = Path(tmp) / "cl.md"
+                lp.write_text(f"## Work Experience\n\n{lib_body}\n", encoding="utf-8")
+                cp.write_text(f"{cl_body}\n", encoding="utf-8")
+                return audit_resume_changelog(lp, cp)
+
+            # 6. Inline backtick code spans must NOT hide ungrounded metrics
+            res_bt = _run("**#1** Saved $50k annually.", "Saved `$500k` annually (#1)")
+            self.assertFalse(res_bt.passed)
+            self.assertEqual([c.metric for c in res_bt.ungrounded_claims], ["$500k"])
+
+            # Backticked `#42` must still NOT be parsed as a citation ID
+            res_bt_id = _run("**#1** Fixed bug.", "| #1 | Fixed `#42` bug |")
+            self.assertTrue(res_bt_id.passed, f"Unexpected failure: {res_bt_id.missing_ids}, {res_bt_id.ungrounded_claims}")
+            self.assertEqual(res_bt_id.cited_ids, {1})
+
+            # 7. Years immediately preceding countable unit nouns must be audited
+            self.assertFalse(_run("**#1** Served 100 users.", "| #1 | Served 2026 users |").passed)
+            self.assertFalse(_run("**#1** Processed 50 records.", "| #1 | Processed 1999 records |").passed)
+            self.assertTrue(_run("**#1** Served 2,026 users.", "| #1 | Served 2026 users |").passed)
+
+            # Bare years without countable unit nouns stay skipped
+            res_yr = _run("**#1** Shipped tool.", "| #1 | Shipped in 2026 (2024) across 2022-2024 |")
+            self.assertTrue(res_yr.passed, f"Unexpected failure: {res_yr.ungrounded_claims}")
+
+            # 3x+ inflation must be caught against 3x
+            self.assertFalse(_run("**#1** Improved speed 3x.", "| #1 | Improved speed 3x+ |").passed)
+            self.assertTrue(_run("**#1** Improved speed 3x+.", "| #1 | Improved speed 3x |").passed)
+
+            # Multiplier verb equivalence with numeric multipliers
+            self.assertTrue(_run("**#1** Improved speed 2x.", "| #1 | Doubled speed |").passed)
+            self.assertTrue(_run("**#1** Improved speed 3x.", "| #1 | Tripled speed |").passed)
+            self.assertTrue(_run("**#1** Improved speed 4x.", "| #1 | Quadrupled speed |").passed)
+            self.assertFalse(_run("**#1** Improved speed 2x.", "| #1 | Tripled speed |").passed)
+
+            # Scientific notation equivalence
+            self.assertTrue(_run("**#1** Processed 1.5M rows.", "| #1 | Processed 1.5e6 rows |").passed)
+
+            # Fractional phrase equivalence
+            self.assertTrue(_run("**#1** Saved $3.5M.", "| #1 | Saved three and a half million dollars |").passed)
+            self.assertTrue(_run("**#1** Built 2,500 workflows.", "| #1 | Built two and a half thousand workflows |").passed)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -112,33 +112,57 @@ _ENTRY_KEYWORD_REF_RE = re.compile(r"\b(?:Entries|Entry)\s*#\d+\b", re.IGNORECAS
 _LEADING_MARKER_RE = re.compile(r"^\s*(?:#{1,6}\s+|(?:[-*+]|\d+[.)])\s+)")
 
 _SCALE_MULTIPLIERS: dict[str, Decimal] = {
+    "hundred": Decimal(100),
     "k": Decimal(1_000),
     "thousand": Decimal(1_000),
     "m": Decimal(1_000_000),
+    "mm": Decimal(1_000_000),
+    "mn": Decimal(1_000_000),
     "million": Decimal(1_000_000),
     "b": Decimal(1_000_000_000),
+    "bn": Decimal(1_000_000_000),
     "billion": Decimal(1_000_000_000),
     "t": Decimal(1_000_000_000_000),
     "trillion": Decimal(1_000_000_000_000),
 }
 
+
+def _scale_group(prefix: str) -> str:
+    return (
+        rf"(?P<{prefix}_scale>"
+        r"\s*hundred\b(?:\s+(?:thousand|million|billion|trillion)\b)?"
+        r"|\s*(?:thousand|million|billion|trillion|mm|mn|bn)\b"
+        r"|[kKmMbBtT](?![A-Za-z0-9_-])"
+        r")"
+    )
+
+
 _METRIC_RE = re.compile(
-    r"(?P<curr>(?<![A-Za-z0-9_])(?:\$|usd\s+)(?P<curr_num>\d+(?:,\d{3})*(?:\.\d+)?)"
-    r"(?:\s*(?P<curr_scale>thousand|million|billion|trillion|[kKmMbBtT])(?![A-Za-z0-9_]))?"
-    r"(?P<curr_plus>\+)?(?:(?:\s+|-)?(?:dollars?|bucks?|usd)\b)?)"
-    r"|(?P<curr_post>(?<![A-Za-z0-9_\$.])(?P<currp_num>\d+(?:,\d{3})*(?:\.\d+)?)"
-    r"(?:\s*(?P<currp_scale>thousand|million|billion|trillion|[kKmMbBtT])(?![A-Za-z0-9_]))?"
+    r"(?P<curr>(?<![A-Za-z0-9_])(?:\$|usd\s+)(?P<curr_num>\d+(?:,\d{3})*(?:\.\d+)?)(?!\d|,\d)"
+    rf"(?:{_scale_group('curr')})?"
+    r"(?P<curr_plus>\+)?(?:(?:\s+|-)?(?:dollars?|bucks?|usd)\b)?(?![A-Za-z0-9_]|\.\d))"
+    r"|(?P<curr_post>(?<![A-Za-z0-9_\$.])(?<!\d,)(?P<currp_num>\d+(?:,\d{3})*(?:\.\d+)?)(?!\d|,\d)"
+    rf"(?:{_scale_group('currp')})?"
     r"(?P<currp_plus>\+)?(?:\s+|-)?(?:dollars?|bucks?|usd)\b)"
-    r"|(?P<pct>(?<![A-Za-z0-9_\$])(?P<pct_num>\d+(?:,\d{3})*(?:\.\d+)?)"
+    r"|(?P<pct>(?<![A-Za-z0-9_\$.])(?<!\d,)(?P<pct_num>\d+(?:,\d{3})*(?:\.\d+)?)(?!\d|,\d)"
     r"(?:\s*(?:%|percent\b|pct\b))(?P<pct_plus>\+)?)"
-    r"|(?P<mult>(?<![A-Za-z0-9_\$])(?P<mult_num>\d+(?:,\d{3})*(?:\.\d+)?)"
-    r"(?:\s*(?:[xX](?![A-Za-z0-9_])|times\b)|(?:\s+|-)?fold\b))"
-    r"|(?P<mag>(?<![A-Za-z0-9_\$.])(?P<mag_num>\d+(?:,\d{3})*(?:\.\d+)?)"
-    r"(?:\s*(?P<mag_scale>thousand|million|billion|trillion|[kKmMbBtT])(?![A-Za-z0-9_]))"
+    r"|(?P<mult>(?<![A-Za-z0-9_\$.])(?<!\d,)(?P<mult_num>\d+(?:,\d{3})*(?:\.\d+)?)(?!\d|,\d)"
+    r"(?:\s*(?:[xX](?![A-Za-z0-9_])|times\b)|(?:\s+|-)?fold\b)(?P<mult_plus>\+)?)"
+    r"|(?P<mag>(?<![A-Za-z0-9_\$.])(?<!\d,)(?P<mag_num>\d+(?:,\d{3})*(?:\.\d+)?)(?!\d|,\d)"
+    rf"{_scale_group('mag')}"
     r"(?P<mag_plus>\+)?)"
-    r"|(?P<num>(?<![A-Za-z0-9_\$.])(?P<num_val>\d+(?:,\d{3})*(?:\.\d+)?)"
+    r"|(?P<sci>(?<![A-Za-z0-9_\$.])(?<!\d,)(?P<sci_num>\d+(?:\.\d+)?)[eE](?P<sci_exp>[+-]?\d+)"
+    r"(?P<sci_plus>\+)?(?![A-Za-z0-9_]|\.\d))"
+    r"|(?P<num>(?<![A-Za-z0-9_\$.])(?<!\d,)(?P<num_val>\d+(?:,\d{3})*(?:\.\d+)?)(?!\d|,\d)"
     r"(?P<num_plus>\+)?(?![A-Za-z0-9_]|\.\d))",
-    re.IGNORECASE,
+    re.IGNORECASE | re.ASCII,
+)
+
+_YEAR_UNIT_NOUNS_RE = re.compile(
+    r"^\s+(?:users|clients|customers|records|rows|endpoints|systems|servers|accounts|"
+    r"engineers|teams|employees|leads|deals|orders|requests|tickets|files|skills|"
+    r"repos|dollars|bucks|hours|days|weeks|months)\b",
+    re.IGNORECASE | re.ASCII,
 )
 
 _WORD_TOKEN_RE = re.compile(r"[A-Za-z]+")
@@ -190,6 +214,11 @@ _LARGE_SCALES: frozenset[str] = frozenset({"thousand", "million", "billion", "tr
 _CURRENCY_WORDS: frozenset[str] = frozenset({"dollar", "dollars", "buck", "bucks", "usd"})
 _PERCENT_WORDS: frozenset[str] = frozenset({"percent", "pct"})
 _MULTIPLIER_WORDS: frozenset[str] = frozenset({"times", "fold"})
+_MULTIPLIER_VERBS: dict[str, Decimal] = {
+    "doubled": Decimal(2),
+    "tripled": Decimal(3),
+    "quadrupled": Decimal(4),
+}
 _FOLD_BASES: dict[str, Decimal] = {
     **{k: Decimal(v) for k, v in _WORD_ONES.items()},
     **{k: Decimal(v) for k, v in _WORD_TENS.items()},
@@ -664,8 +693,8 @@ def extract_library_entry_ids(library_text: str) -> set[int]:
     return set(extract_library_entries(library_text).keys())
 
 
-def _strip_ignored_spans(text: str) -> str:
-    """Strip fenced code blocks, inline code spans, and URLs while preserving line numbers."""
+def _strip_ignored_spans(text: str, *, strip_inline_code: bool = True) -> str:
+    """Strip fenced code blocks, URLs, and optionally inline code spans while preserving line lengths."""
     out_lines: list[str] = []
     fence_marker: str | None = None
 
@@ -681,34 +710,41 @@ def _strip_ignored_spans(text: str) -> str:
             out_lines.append("")
             continue
 
-        cleaned = _INLINE_CODE_RE.sub(lambda m: " " * len(m.group(0)), line)
-        cleaned = _MD_LINK_URL_RE.sub(lambda m: f"{m.group(1)}{' ' * len(m.group(2))}{m.group(3)}", cleaned)
-        cleaned = _BARE_URL_RE.sub(lambda m: " " * len(m.group(0)), cleaned)
+        cleaned = _INLINE_CODE_RE.sub(lambda m: "\x00" * len(m.group(0)), line) if strip_inline_code else line
+        cleaned = _MD_LINK_URL_RE.sub(lambda m: f"{m.group(1)}{'\x00' * len(m.group(2))}{m.group(3)}", cleaned)
+        cleaned = _BARE_URL_RE.sub(lambda m: "\x00" * len(m.group(0)), cleaned)
         out_lines.append(cleaned)
 
     return "\n".join(out_lines)
 
 
-def _extract_line_citations(cleaned_line: str) -> tuple[list[int], str]:
-    """Extract cited entry IDs from a preprocessed changelog line and blank those citation tokens."""
+def _find_line_citation_spans(cleaned_line: str) -> tuple[list[int], list[tuple[int, int]]]:
+    """Return `(cited_ids, mask_spans)` for `#N`, non-citation `#N`, and `Entry #N` tokens."""
     cited: list[int] = []
-    chars = list(cleaned_line)
+    spans: list[tuple[int, int]] = []
 
     for m in _RAW_HASH_NUM_RE.finditer(cleaned_line):
         digits = m.group(1)
         prefix = cleaned_line[: m.start()]
+        spans.append((m.start(), m.end()))
         if len(digits) >= 6 or _NON_CITATION_PREFIX_RE.search(prefix):
-            # Blank non-citation tokens (hex colors, PR/Issue/Ranked #N) so metric check skips them too
-            for pos in range(m.start(), m.end()):
-                chars[pos] = " "
             continue
         cited.append(int(digits))
-        for pos in range(m.start(), m.end()):
-            chars[pos] = " "
 
-    line_without_refs = "".join(chars)
-    line_without_refs = _ENTRY_KEYWORD_REF_RE.sub(lambda m: " " * len(m.group(0)), line_without_refs)
-    return cited, line_without_refs
+    for m in _ENTRY_KEYWORD_REF_RE.finditer(cleaned_line):
+        spans.append((m.start(), m.end()))
+
+    return cited, spans
+
+
+def _extract_line_citations(cleaned_line: str) -> tuple[list[int], str]:
+    """Extract cited entry IDs from a preprocessed changelog line and mask those citation tokens."""
+    cited, spans = _find_line_citation_spans(cleaned_line)
+    chars = list(cleaned_line)
+    for start, end in spans:
+        for pos in range(start, end):
+            chars[pos] = "\x00"
+    return cited, "".join(chars)
 
 
 def _format_decimal(value: Decimal) -> str:
@@ -726,7 +762,8 @@ def _format_metric_key(kind: str, value: Decimal, *, has_plus: bool = False) -> 
 def _scale_decimal(num_str: str, scale_str: str | None) -> Decimal:
     value = Decimal(num_str.replace(",", ""))
     if scale_str:
-        value *= _SCALE_MULTIPLIERS[scale_str.lower()]
+        for part in scale_str.lower().split():
+            value *= _SCALE_MULTIPLIERS[part]
     return value
 
 
@@ -743,17 +780,25 @@ def _canonicalize_regex_match(m: re.Match[str]) -> str | None:
         return _format_metric_key("percent", val, has_plus=bool(m.group("pct_plus")))
     if m.group("mult") is not None:
         val = _scale_decimal(m.group("mult_num"), None)
-        return _format_metric_key("multiplier", val)
+        return _format_metric_key("multiplier", val, has_plus=bool(m.group("mult_plus")))
     if m.group("mag") is not None:
         val = _scale_decimal(m.group("mag_num"), m.group("mag_scale"))
         return _format_metric_key("number", val, has_plus=bool(m.group("mag_plus")))
+    if m.group("sci") is not None:
+        exp = int(m.group("sci_exp"))
+        if abs(exp) > 100:
+            return None
+        val = Decimal(m.group("sci_num")) * (Decimal(10) ** exp)
+        return _format_metric_key("number", val, has_plus=bool(m.group("sci_plus")))
 
     num_str = m.group("num_val")
     has_plus = bool(m.group("num_plus"))
     if not has_plus and re.fullmatch(r"\d{4}", num_str):
         year_val = int(num_str)
         if 1900 <= year_val <= 2099:
-            return None
+            trailing = m.string[m.end() :]
+            if not _YEAR_UNIT_NOUNS_RE.match(trailing):
+                return None
     val = _scale_decimal(num_str, None)
     return _format_metric_key("number", val, has_plus=has_plus)
 
@@ -773,7 +818,7 @@ def _normalize_metric(raw: str) -> str:
 
 def _is_valid_word_gap(text: str, left_end: int, right_start: int) -> bool:
     gap = text[left_end:right_start]
-    return "\n\n" not in gap and bool(_WORD_GAP_RE.fullmatch(gap))
+    return "\x00" not in gap and "\n\n" not in gap and bool(_WORD_GAP_RE.fullmatch(gap))
 
 
 def _is_number_starter(tok: str) -> bool:
@@ -831,6 +876,17 @@ def _extract_word_metrics_with_spans(text: str) -> list[tuple[int, str, str]]:
     while i < n:
         word, start_char, end_char = tokens[i]
 
+        # Unambiguous standalone multiplier verbs (e.g., doubled, tripled, quadrupled)
+        if word in _MULTIPLIER_VERBS:
+            left_ok = start_char == 0 or text[start_char - 1] != "-"
+            right_ok = end_char == len(text) or text[end_char] != "-"
+            if left_ok and right_ok:
+                results.append(
+                    (start_char, text[start_char:end_char], _format_metric_key("multiplier", _MULTIPLIER_VERBS[word]))
+                )
+            i += 1
+            continue
+
         # Single-token compound *fold words (e.g., threefold, tenfold, hundredfold)
         if word.endswith("fold") and len(word) > 4:
             base = word[:-4]
@@ -875,15 +931,11 @@ def _extract_word_metrics_with_spans(text: str) -> list[tuple[int, str, str]]:
                 i = next_i
                 continue
 
-        if word == "a" and i + 1 < n and _gap_ok(i, i + 1) and tokens[i + 1][0] in _WORD_SCALES:
-            val = _WORD_SCALES[tokens[i + 1][0]]
-            next_i, item = _attach_unit_and_emit(start_char, i + 1, val, has_mag=True)
-            if item is not None:
-                results.append(item)
-            i = next_i
-            continue
-
-        if not _is_number_starter(word):
+        if word == "a":
+            if not (i + 1 < n and _gap_ok(i, i + 1) and tokens[i + 1][0] in _WORD_SCALES):
+                i += 1
+                continue
+        elif not _is_number_starter(word):
             i += 1
             continue
 
@@ -900,6 +952,10 @@ def _extract_word_metrics_with_spans(text: str) -> list[tuple[int, str, str]]:
             if j > i and not _gap_ok(j - 1, j):
                 break
             tok = tokens[j][0]
+
+            if j == i and tok == "a":
+                j += 1
+                continue
 
             if tok == "and":
                 if (
@@ -961,8 +1017,25 @@ def _extract_word_metrics_with_spans(text: str) -> list[tuple[int, str, str]]:
 
         value = total + current
 
-        # Handle decimal word phrases like "one point five million dollars"
+        # Handle fractional word phrases like "three and a half million dollars" / "two and a half thousand"
         if (
+            j + 2 < n
+            and _gap_ok(end_i, j)
+            and tokens[j][0] == "and"
+            and _gap_ok(j, j + 1)
+            and tokens[j + 1][0] == "a"
+            and _gap_ok(j + 1, j + 2)
+            and tokens[j + 2][0] == "half"
+        ):
+            k = j + 3
+            value += Decimal("0.5")
+            end_i = j + 2
+            if k < n and _gap_ok(end_i, k) and tokens[k][0] in _WORD_SCALES:
+                value *= _WORD_SCALES[tokens[k][0]]
+                saw_mag = True
+                end_i = k
+        # Handle decimal word phrases like "one point five million dollars"
+        elif (
             j + 1 < n
             and _gap_ok(end_i, j)
             and tokens[j][0] == "point"
@@ -998,9 +1071,9 @@ def _extract_metrics(text: str, *, strip_leading_marker: bool = False) -> list[t
     """Extract (display, canonical_key) numeric and written-out metrics from text."""
     working = text
     if strip_leading_marker:
-        working = _LEADING_MARKER_RE.sub(lambda m: " " * len(m.group(0)), working)
-    working = _ISO_DATE_INLINE_RE.sub(lambda m: " " * len(m.group(0)), working)
-    working = _NON_CITATION_REF_RE.sub(lambda m: " " * len(m.group(0)), working)
+        working = _LEADING_MARKER_RE.sub(lambda m: "\x00" * len(m.group(0)), working)
+    working = _ISO_DATE_INLINE_RE.sub(lambda m: "\x00" * len(m.group(0)), working)
+    working = _NON_CITATION_REF_RE.sub(lambda m: "\x00" * len(m.group(0)), working)
 
     found: list[tuple[int, str, str]] = []
     residual_chars = list(working)
@@ -1008,7 +1081,7 @@ def _extract_metrics(text: str, *, strip_leading_marker: bool = False) -> list[t
     for m in _METRIC_RE.finditer(working):
         raw = m.group(0).strip()
         for pos in range(m.start(), m.end()):
-            residual_chars[pos] = " "
+            residual_chars[pos] = "\x00"
         key = _canonicalize_regex_match(m)
         if key is None:
             continue
@@ -1032,13 +1105,16 @@ def audit_resume_changelog(library_path: Path, changelog_path: Path) -> Changelo
 
     raw_changelog = changelog_path.read_text(encoding="utf-8", errors="replace")
     raw_lines = raw_changelog.splitlines()
-    cleaned_lines = _strip_ignored_spans(raw_changelog).splitlines()
+    citation_lines = _strip_ignored_spans(raw_changelog, strip_inline_code=True).splitlines()
+    metric_lines = _strip_ignored_spans(raw_changelog, strip_inline_code=False).splitlines()
 
     cited_ids: set[int] = set()
     ungrounded_claims: list[UngroundedClaim] = []
 
-    for line_no, (raw_line, cleaned_line) in enumerate(zip(raw_lines, cleaned_lines), start=1):
-        line_refs, line_without_refs = _extract_line_citations(cleaned_line)
+    for line_no, (raw_line, citation_line, metric_line) in enumerate(
+        zip(raw_lines, citation_lines, metric_lines), start=1
+    ):
+        line_refs, mask_spans = _find_line_citation_spans(citation_line)
         if not line_refs:
             continue
         cited_ids.update(line_refs)
@@ -1048,13 +1124,21 @@ def audit_resume_changelog(library_path: Path, changelog_path: Path) -> Changelo
         if not pooled_texts:
             continue
 
+        metric_chars = list(metric_line)
+        for start, end in mask_spans:
+            for pos in range(start, end):
+                metric_chars[pos] = "\x00"
+        line_for_metrics = "".join(metric_chars)
+        line_for_metrics = _RAW_HASH_NUM_RE.sub(lambda m: "\x00" * len(m.group(0)), line_for_metrics)
+        line_for_metrics = _ENTRY_KEYWORD_REF_RE.sub(lambda m: "\x00" * len(m.group(0)), line_for_metrics)
+
         grounded_norms: set[str] = set()
         for _, norm in _extract_metrics("\n".join(pooled_texts)):
             grounded_norms.add(norm)
             if norm.endswith("+"):
                 grounded_norms.add(norm[:-1])
 
-        for display_metric, norm_metric in _extract_metrics(line_without_refs, strip_leading_marker=True):
+        for display_metric, norm_metric in _extract_metrics(line_for_metrics, strip_leading_marker=True):
             if norm_metric not in grounded_norms:
                 ungrounded_claims.append(
                     UngroundedClaim(
