@@ -127,32 +127,40 @@ _SCALE_MULTIPLIERS: dict[str, Decimal] = {
 }
 
 
-def _scale_group(prefix: str) -> str:
+def _scale_group(prefix: str, *, currency: bool = False) -> str:
+    if currency:
+        return (
+            rf"(?P<{prefix}_scale>"
+            r"\s*hundred\b(?:\s+(?:thousand|million|billion|trillion)\b)?"
+            r"|\s*(?:thousand|million|billion|trillion|mm|mn|bn)\b"
+            r"|\s*[kKmMbBtT](?=$|[\s\-+,.:;!?)\]}'\"`*/<>=\u2013\u2014~|])"
+            r")"
+        )
     return (
         rf"(?P<{prefix}_scale>"
         r"\s*hundred\b(?:\s+(?:thousand|million|billion|trillion)\b)?"
-        r"|\s*(?:thousand|million|billion|trillion|mm|mn|bn)\b"
-        r"|[kKmMbBtT](?![A-Za-z0-9_-])"
+        r"|\s*(?:thousand|million|billion|trillion|(?-i:MM)|mn|bn)\b"
+        r"|[kKmMbBtT](?![A-Za-z0-9_\u00c0-\u024f]|-(?:sql|shirts?|bars?|cells?|lymphocytes?|rex)\b)"
         r")"
     )
 
 
 _METRIC_RE = re.compile(
-    r"(?P<curr>(?<![A-Za-z0-9_])(?:\$|usd\s+)(?P<curr_num>\d+(?:,\d{3})*(?:\.\d+)?)(?!\d|,\d)"
-    rf"(?:{_scale_group('curr')})?"
+    r"(?P<sci>(?<![A-Za-z0-9_\$.])(?<!\d,)(?P<sci_curr>\$|usd\s+)?(?P<sci_num>\d+(?:\.\d+)?)[eE](?P<sci_exp>[+-]?\d+)"
+    r"(?P<sci_plus>\+)?(?![A-Za-z0-9_]|\.\d))"
+    r"|(?P<curr>(?<![A-Za-z0-9_])(?:\$|usd\s+)(?P<curr_num>\d+(?:,\d{3})*(?:\.\d+)?)(?!\d|,\d)"
+    rf"(?:{_scale_group('curr', currency=True)})?"
     r"(?P<curr_plus>\+)?(?:(?:\s+|-)?(?:dollars?|bucks?|usd)\b)?(?![A-Za-z0-9_]|\.\d))"
     r"|(?P<curr_post>(?<![A-Za-z0-9_\$.])(?<!\d,)(?P<currp_num>\d+(?:,\d{3})*(?:\.\d+)?)(?!\d|,\d)"
-    rf"(?:{_scale_group('currp')})?"
+    rf"(?:{_scale_group('currp', currency=True)})?"
     r"(?P<currp_plus>\+)?(?:\s+|-)?(?:dollars?|bucks?|usd)\b)"
-    r"|(?P<pct>(?<![A-Za-z0-9_\$.])(?<!\d,)(?P<pct_num>\d+(?:,\d{3})*(?:\.\d+)?)(?!\d|,\d)"
+    r"|(?P<pct>(?<![A-Za-z0-9_\$.])(?<!\d,)(?P<pct_num>(?:\d+(?:,\d{3})*(?:\.\d+)?|\.\d+))(?!\d|,\d)"
     r"(?:\s*(?:%|percent\b|pct\b))(?P<pct_plus>\+)?)"
-    r"|(?P<mult>(?<![A-Za-z0-9_\$.])(?<!\d,)(?P<mult_num>\d+(?:,\d{3})*(?:\.\d+)?)(?!\d|,\d)"
+    r"|(?P<mult>(?<![A-Za-z0-9_\$.])(?<!\d,)(?P<mult_num>(?:\d+(?:,\d{3})*(?:\.\d+)?|\.\d+))(?!\d|,\d)"
     r"(?:\s*(?:[xX](?![A-Za-z0-9_])|times\b)|(?:\s+|-)?fold\b)(?P<mult_plus>\+)?)"
     r"|(?P<mag>(?<![A-Za-z0-9_\$.])(?<!\d,)(?P<mag_num>\d+(?:,\d{3})*(?:\.\d+)?)(?!\d|,\d)"
-    rf"{_scale_group('mag')}"
+    rf"{_scale_group('mag', currency=False)}"
     r"(?P<mag_plus>\+)?)"
-    r"|(?P<sci>(?<![A-Za-z0-9_\$.])(?<!\d,)(?P<sci_num>\d+(?:\.\d+)?)[eE](?P<sci_exp>[+-]?\d+)"
-    r"(?P<sci_plus>\+)?(?![A-Za-z0-9_]|\.\d))"
     r"|(?P<num>(?<![A-Za-z0-9_\$.])(?<!\d,)(?P<num_val>\d+(?:,\d{3})*(?:\.\d+)?)(?!\d|,\d)"
     r"(?P<num_plus>\+)?(?![A-Za-z0-9_]|\.\d))",
     re.IGNORECASE | re.ASCII,
@@ -219,6 +227,7 @@ _MULTIPLIER_VERBS: dict[str, Decimal] = {
     "tripled": Decimal(3),
     "quadrupled": Decimal(4),
 }
+_DOUBLED_IDIOM_PARTICLES: frozenset[str] = frozenset({"down", "as", "back", "over", "up"})
 _FOLD_BASES: dict[str, Decimal] = {
     **{k: Decimal(v) for k, v in _WORD_ONES.items()},
     **{k: Decimal(v) for k, v in _WORD_TENS.items()},
@@ -711,7 +720,7 @@ def _strip_ignored_spans(text: str, *, strip_inline_code: bool = True) -> str:
             continue
 
         cleaned = _INLINE_CODE_RE.sub(lambda m: "\x00" * len(m.group(0)), line) if strip_inline_code else line
-        cleaned = _MD_LINK_URL_RE.sub(lambda m: f"{m.group(1)}{'\x00' * len(m.group(2))}{m.group(3)}", cleaned)
+        cleaned = _MD_LINK_URL_RE.sub(lambda m: m.group(1) + ("\x00" * len(m.group(2))) + m.group(3), cleaned)
         cleaned = _BARE_URL_RE.sub(lambda m: "\x00" * len(m.group(0)), cleaned)
         out_lines.append(cleaned)
 
@@ -785,11 +794,20 @@ def _canonicalize_regex_match(m: re.Match[str]) -> str | None:
         val = _scale_decimal(m.group("mag_num"), m.group("mag_scale"))
         return _format_metric_key("number", val, has_plus=bool(m.group("mag_plus")))
     if m.group("sci") is not None:
-        exp = int(m.group("sci_exp"))
-        if abs(exp) > 100:
-            return None
-        val = Decimal(m.group("sci_num")) * (Decimal(10) ** exp)
-        return _format_metric_key("number", val, has_plus=bool(m.group("sci_plus")))
+        kind = "currency" if m.group("sci_curr") else "number"
+        has_plus = bool(m.group("sci_plus"))
+        raw_num = m.group("sci_num")
+        raw_exp = m.group("sci_exp")
+        sign = "-" if raw_exp.startswith("-") else ""
+        digits = raw_exp.lstrip("+-").lstrip("0") or "0"
+        if len(digits) > 3 or int(digits) > 100:
+            mantissa = _format_decimal(Decimal(raw_num))
+            exp_str = f"{sign}{digits}" if digits != "0" else "0"
+            suffix = "+" if has_plus else ""
+            return f"{kind}:{mantissa}e{exp_str}{suffix}"
+        exp = -int(digits) if sign == "-" else int(digits)
+        val = Decimal(raw_num) * (Decimal(10) ** exp)
+        return _format_metric_key(kind, val, has_plus=has_plus)
 
     num_str = m.group("num_val")
     has_plus = bool(m.group("num_plus"))
@@ -804,7 +822,7 @@ def _canonicalize_regex_match(m: re.Match[str]) -> str | None:
 
 
 def _normalize_metric(raw: str) -> str:
-    stripped = raw.strip()
+    stripped = re.sub(r"[^\S\r\n]", " ", raw.strip())
     m = _METRIC_RE.fullmatch(stripped)
     if m is not None:
         key = _canonicalize_regex_match(m)
@@ -880,6 +898,15 @@ def _extract_word_metrics_with_spans(text: str) -> list[tuple[int, str, str]]:
         if word in _MULTIPLIER_VERBS:
             left_ok = start_char == 0 or text[start_char - 1] != "-"
             right_ok = end_char == len(text) or text[end_char] != "-"
+            if (
+                word == "doubled"
+                and i + 1 < n
+                and _gap_ok(i, i + 1)
+                and text[end_char : tokens[i + 1][1]].strip() == ""
+                and tokens[i + 1][0] in _DOUBLED_IDIOM_PARTICLES
+            ):
+                i += 1
+                continue
             if left_ok and right_ok:
                 results.append(
                     (start_char, text[start_char:end_char], _format_metric_key("multiplier", _MULTIPLIER_VERBS[word]))
@@ -1069,7 +1096,7 @@ def _extract_word_metrics(text: str) -> list[tuple[str, str]]:
 
 def _extract_metrics(text: str, *, strip_leading_marker: bool = False) -> list[tuple[str, str]]:
     """Extract (display, canonical_key) numeric and written-out metrics from text."""
-    working = text
+    working = re.sub(r"[^\S\r\n]", " ", text)
     if strip_leading_marker:
         working = _LEADING_MARKER_RE.sub(lambda m: "\x00" * len(m.group(0)), working)
     working = _ISO_DATE_INLINE_RE.sub(lambda m: "\x00" * len(m.group(0)), working)

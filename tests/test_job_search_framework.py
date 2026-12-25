@@ -519,9 +519,9 @@ class TestJobSearchFramework(unittest.TestCase):
         self.assertEqual(_extract_metrics("$1,234, then saved"), [("$1,234", "currency:1234")])
         self.assertEqual(_extract_metrics("$1,234.56"), [("$1,234.56", "currency:1234.56")])
 
-        # 2c. Leading dot must not produce false percent:5 or multiplier:5
-        self.assertEqual(_extract_metrics(".5%"), [])
-        self.assertEqual(_extract_metrics(".5x"), [])
+        # 2c. Leading dot parses as 0.x (not percent:5 or multiplier:5, and not dropped)
+        self.assertEqual(_extract_metrics(".5%"), [(".5%", "percent:0.5")])
+        self.assertEqual(_extract_metrics(".5x"), [(".5x", "multiplier:0.5")])
         self.assertEqual(_extract_metrics("0.5%"), [("0.5%", "percent:0.5")])
         self.assertEqual(_extract_metrics("0.5x"), [("0.5x", "multiplier:0.5")])
 
@@ -595,7 +595,7 @@ class TestJobSearchFramework(unittest.TestCase):
         self.assertEqual(_extract_metrics("a1e6"), [])
         self.assertEqual(_extract_metrics("0x1e6"), [])
         self.assertEqual(_extract_metrics("commit 3e5f8"), [])
-        self.assertEqual(_extract_metrics("1e1000"), [])
+        self.assertEqual(_extract_metrics("1e1000"), [("1e1000", "number:1e1000")])
 
         # 8b. Unambiguous standalone multiplier verbs
         self.assertEqual(_extract_metrics("Doubled throughput"), [("Doubled", "multiplier:2")])
@@ -649,6 +649,95 @@ class TestJobSearchFramework(unittest.TestCase):
             # Fractional phrase equivalence
             self.assertTrue(_run("**#1** Saved $3.5M.", "| #1 | Saved three and a half million dollars |").passed)
             self.assertTrue(_run("**#1** Built 2,500 workflows.", "| #1 | Built two and a half thousand workflows |").passed)
+
+    def test_round2_fixes_unicode_ws_currency_hyphens_mm_sci_dot_and_doubled(self) -> None:
+        # 2. Unicode whitespace normalization (preserves offsets and line breaks)
+        self.assertEqual(_extract_metrics("25\u00a0%"), [("25 %", "percent:25")])
+        self.assertEqual(_extract_metrics("$5\u00a0million"), [("$5 million", "currency:5000000")])
+        self.assertEqual(_extract_metrics("25\u202f%\n$5\u00a0M"), [("25 %", "percent:25"), ("$5 M", "currency:5000000")])
+
+        # 3a. Currency spaced scales and hyphenated financial metrics/ranges
+        self.assertEqual(_extract_metrics("$5 M"), [("$5 M", "currency:5000000")])
+        self.assertEqual(_extract_metrics("$5 m"), [("$5 m", "currency:5000000")])
+        self.assertEqual(_extract_metrics("5 M dollars"), [("5 M dollars", "currency:5000000")])
+        self.assertEqual(_extract_metrics("$5k-$10k"), [("$5k", "currency:5000"), ("$10k", "currency:10000")])
+        self.assertEqual(_extract_metrics("$10M-ARR"), [("$10M", "currency:10000000")])
+        self.assertEqual(_extract_metrics("$2M-dollar"), [("$2M-dollar", "currency:2000000")])
+        self.assertEqual(_extract_metrics("$5M-plus"), [("$5M", "currency:5000000")])
+        self.assertEqual(_extract_metrics("$5m-yr"), [("$5m", "currency:5000000")])
+        self.assertEqual(_extract_metrics("$5b-scale"), [("$5b", "currency:5000000000")])
+        self.assertEqual(_extract_metrics("**$5M**"), [("$5M", "currency:5000000")])
+        self.assertEqual(_extract_metrics("`$5M`"), [("$5M", "currency:5000000")])
+
+        # 3b. Non-currency hyphenated ranges & T-* false-positive guards
+        self.assertEqual(_extract_metrics("5 T-SQL"), [("5", "number:5")])
+        self.assertEqual(_extract_metrics("3 T-shirts"), [("3", "number:3")])
+        self.assertEqual(_extract_metrics("5T-bars"), [])
+        self.assertEqual(_extract_metrics("10T-cells"), [])
+        self.assertEqual(_extract_metrics("5T-lymphocytes"), [])
+        self.assertEqual(_extract_metrics("2T-rex"), [])
+        self.assertEqual(_extract_metrics("10k-plus"), [("10k", "number:10000")])
+        self.assertEqual(_extract_metrics("10k-20k"), [("10k", "number:10000"), ("20k", "number:20000")])
+        self.assertEqual(_extract_metrics("10M-user"), [("10M", "number:10000000")])
+        self.assertEqual(_extract_metrics("50k-line"), [("50k", "number:50000")])
+        self.assertEqual(_extract_metrics("10k-row"), [("10k", "number:10000")])
+
+        # 4. Millimeters vs millions: case-insensitive mm only in currency contexts
+        self.assertEqual(_extract_metrics("5 mm"), [("5", "number:5")])
+        self.assertEqual(_extract_metrics("5mm"), [])
+        self.assertEqual(_extract_metrics("5 Mm"), [("5", "number:5")])
+        self.assertEqual(_extract_metrics("10 MM users"), [("10 MM", "number:10000000")])
+        self.assertEqual(_extract_metrics("$10mm"), [("$10mm", "currency:10000000")])
+        self.assertEqual(_extract_metrics("$10MM"), [("$10MM", "currency:10000000")])
+        self.assertEqual(_extract_metrics("10mm USD"), [("10mm USD", "currency:10000000")])
+
+        # 5. Scientific notation: huge exponent guard + canonical sentinel + $-prefixed
+        huge_exp = "9" * 4301
+        self.assertEqual(_extract_metrics(f"1e{huge_exp}"), [(f"1e{huge_exp}", f"number:1e{huge_exp}")])
+        self.assertEqual(_extract_metrics("1e101"), [("1e101", "number:1e101")])
+        self.assertEqual(_extract_metrics("1.5e-200"), [("1.5e-200", "number:1.5e-200")])
+        self.assertEqual(_extract_metrics("1.50E+200"), [("1.50E+200", "number:1.5e200")])
+        self.assertEqual(_extract_metrics("$1e6"), [("$1e6", "currency:1000000")])
+        self.assertEqual(_extract_metrics("$1.5e6+"), [("$1.5e6+", "currency:1500000+")])
+        self.assertEqual(_extract_metrics("USD 1e6"), [("USD 1e6", "currency:1000000")])
+        self.assertEqual(_extract_metrics("$1e101"), [("$1e101", "currency:1e101")])
+        self.assertEqual(_extract_metrics("1e00000000000000000005"), [("1e00000000000000000005", "number:100000")])
+
+        # 6. Leading-dot decimals in pct and mult (reject double/chained dots)
+        self.assertEqual(_extract_metrics(".5% lift and .5X+ boost"), [(".5%", "percent:0.5"), (".5X+", "multiplier:0.5+")])
+        self.assertEqual(_extract_metrics(".5 times and .5-fold"), [(".5 times", "multiplier:0.5"), (".5-fold", "multiplier:0.5")])
+        self.assertEqual(_extract_metrics("..5%"), [])
+        self.assertEqual(_extract_metrics("1.2.5%"), [])
+        self.assertEqual(_extract_metrics("foo.5x"), [])
+
+        # 7. Idiom guard for "doubled"
+        self.assertEqual(_extract_metrics("Doubled down on test coverage"), [])
+        self.assertEqual(_extract_metrics("Doubled as team lead"), [])
+        self.assertEqual(_extract_metrics("Doubled back to fix regression"), [])
+        self.assertEqual(_extract_metrics("Doubled over laughing"), [])
+        self.assertEqual(_extract_metrics("Doubled up on reviews"), [])
+        self.assertEqual(_extract_metrics("Doubled\u00a0down on QA"), [])
+        self.assertEqual(_extract_metrics("Doubled, then tripled"), [("Doubled", "multiplier:2"), ("tripled", "multiplier:3")])
+        self.assertEqual(_extract_metrics("Doubled down 2x"), [("2x", "multiplier:2")])
+
+        # 8. "served a thousand users" + leading-marker stripping & firewall check
+        self.assertEqual(_extract_metrics("served a thousand users"), [("a thousand", "number:1000")])
+        self.assertEqual(
+            _extract_metrics("1. | \x00\x00 | served a thousand users |", strip_leading_marker=True),
+            [("a thousand", "number:1000")],
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            lp = Path(tmp) / "lib.md"
+            cp = Path(tmp) / "cl.md"
+            lp.write_text("## Work Experience\n\n**#1** Served 1,000 users and improved coverage.\n", encoding="utf-8")
+            cp.write_text(
+                "1. | #1 | Served a thousand users and doubled down on test coverage |\n"
+                "2. | #1 | Processed 1e101 records |\n",
+                encoding="utf-8",
+            )
+            res = audit_resume_changelog(lp, cp)
+            self.assertFalse(res.passed)
+            self.assertEqual([c.metric for c in res.ungrounded_claims], ["1e101"])
 
 
 if __name__ == "__main__":
